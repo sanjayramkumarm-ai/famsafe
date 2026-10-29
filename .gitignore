@@ -1,0 +1,23 @@
+# secrets
+.env
+*.env
+!.env.example
+
+# node
+node_modules/
+
+# flutter / android
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+android/local.properties
+android/key.properties
+*.jks
+*.keystore
+*.iml
+.idea/
+
+# os
+Thumbs.db
+.DS_Store

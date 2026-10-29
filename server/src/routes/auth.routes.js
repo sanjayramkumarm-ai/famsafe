@@ -1,0 +1,90 @@
+const router = require('express').Router();
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const rateLimit = require('express-rate-limit');
+const { JWT_SECRET, JWT_REFRESH_SECRET, ACCESS_TOKEN_TTL, REFRESH_TOKEN_TTL_SECONDS } = require('../config/env');
+const User = require('../models/User');
+const { auth, loadUser } = require('../middleware/auth');
+const { asyncH } = require('../utils/asyncHandler');
+
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, message: { error: 'Too many attempts, try later' } });
+const passwordOk = (p) => typeof p === 'string' && p.length >= 8;
+
+function signAccess(userId) {
+  return jwt.sign({ sub: String(userId) }, JWT_SECRET, { expiresIn: ACCESS_TOKEN_TTL, issuer: 'famsafe' });
+}
+function signRefresh(userId) {
+  return jwt.sign({ sub: String(userId), typ: 'refresh' }, JWT_REFRESH_SECRET,
+    { expiresIn: REFRESH_TOKEN_TTL_SECONDS, issuer: 'famsafe' });
+}
+
+router.post('/register', authLimiter, asyncH(async (req, res) => {
+  const { name, email, password, phoneNumber } = req.body || {};
+  if (!name || !email || !passwordOk(password)) {
+    return res.status(400).json({ error: 'Name, valid email, and password of 8+ characters required' });
+  }
+  if (await User.findOne({ email: email.toLowerCase() })) {
+    return res.status(409).json({ error: 'Email already registered' });
+  }
+  const user = new User({ name, email, phoneNumber: phoneNumber || '' });
+  await user.setPassword(password);
+  await user.save();
+  const accessToken = signAccess(user._id);
+  const refreshToken = signRefresh(user._id);
+  await user.setRefreshToken(refreshToken);
+  await user.save();
+  res.status(201).json({ user: user.toPublic(), accessToken, refreshToken });
+}));
+
+router.post('/login', authLimiter, asyncH(async (req, res) => {
+  const { email, password } = req.body || {};
+  const user = await User.findOne({ email: (email || '').toLowerCase() });
+  if (!user || user.accountStatus !== 'active' || !(await user.checkPassword(password || ''))) {
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+  const accessToken = signAccess(user._id);
+  const refreshToken = signRefresh(user._id);
+  await user.setRefreshToken(refreshToken);
+  await user.save();
+  res.json({ user: user.toPublic(), accessToken, refreshToken });
+}));
+
+router.post('/refresh', asyncH(async (req, res) => {
+  const { refreshToken } = req.body || {};
+  if (!refreshToken) return res.status(401).json({ error: 'Refresh token required' });
+  let payload;
+  try { payload = jwt.verify(refreshToken, JWT_REFRESH_SECRET); }
+  catch { return res.status(401).json({ error: 'Invalid refresh token' }); }
+  const user = await User.findById(payload.sub);
+  if (!user || !(await user.checkRefreshToken(refreshToken))) {
+    return res.status(401).json({ error: 'Refresh token revoked' });
+  }
+  res.json({ accessToken: signAccess(user._id) });
+}));
+
+router.post('/logout', auth, loadUser, asyncH(async (req, res) => {
+  req.user.refreshTokenHash = null;
+  req.user.fcmToken = '';
+  await req.user.save();
+  res.json({ ok: true });
+}));
+
+// Account deletion (privacy requirement)
+router.delete('/account', auth, loadUser, asyncH(async (req, res) => {
+  const { password } = req.body || {};
+  if (!(await req.user.checkPassword(password || ''))) {
+    return res.status(403).json({ error: 'Password confirmation required' });
+  }
+  req.user.accountStatus = 'deleted';
+  req.user.refreshTokenHash = null;
+  await req.user.save();
+  res.json({ ok: true });
+}));
+
+router.patch('/fcm-token', auth, loadUser, asyncH(async (req, res) => {
+  req.user.fcmToken = String(req.body?.fcmToken || '').slice(0, 300);
+  await req.user.save();
+  res.json({ ok: true });
+}));
+
+module.exports = router;
