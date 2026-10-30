@@ -27,7 +27,7 @@ router.post('/:familyId/invite', requireFamily('familyId', true), asyncH(async (
 router.post('/join', asyncH(async (req, res) => {
   const { code } = req.body || {};
   if (!code) return res.status(400).json({ error: 'Invitation code required' });
-  const families = await Family.find({ invitationCodeHash: { $ne: null }, memberIds: { $size: { $ne: -1 } } })
+  const families = await Family.find({ invitationCodeHash: { $ne: null } })
     .where('invitationExpiresAt').gt(new Date()).limit(200);
   let target = null;
   for (const f of families) { if (f.checkInvitation(code)) { target = f; break; } }

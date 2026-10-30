@@ -6,6 +6,22 @@ const rateLimit = require('express-rate-limit');
 const { CLIENT_ORIGIN } = require('./config/env');
 
 const app = express();
+// FAMSAFE-CORS-START
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] || 'Content-Type, Authorization');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+// FAMSAFE-CORS-END
+// famsafe-cors
+app.use(require('cors')({ origin: true, methods: ['GET','POST','PATCH','PUT','DELETE','OPTIONS'], allowedHeaders: ['Content-Type','Authorization'] }));
+
 app.use(helmet());
 app.use(cors({ origin: CLIENT_ORIGIN }));
 app.use(express.json({ limit: '1mb' }));

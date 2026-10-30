@@ -30,7 +30,7 @@ class _JoinFamilyScreenState extends State<JoinFamilyScreen> {
     });
     try {
       await ApiService.instance
-          .post('/api/families/join', data: {'invitationCode': code});
+          .post('/api/families/join', data: {'code': code});
       if (mounted) Navigator.pop(context);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);

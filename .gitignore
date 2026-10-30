@@ -21,3 +21,4 @@ android/key.properties
 # os
 Thumbs.db
 .DS_Store
+*.bak

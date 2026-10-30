@@ -1,3 +1,3 @@
 ﻿class AppConfig {
-  static const String apiBaseUrl = 'http://192.168.1.7:4000';
+  static const String apiBaseUrl = 'http://127.0.0.1:4000';
 }

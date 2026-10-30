@@ -1,11 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../../services/api_service.dart';
 import '../../services/location_service.dart';
-import '../family/create_family_screen.dart';
-import '../family/join_family_screen.dart';
 
 class FamilyLocation {
   final String userId, name;
@@ -27,9 +28,21 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
   final _locationService = LocationService();
   StreamSubscription? _posSub;
   List<FamilyLocation> _family = [];
+  LatLng? _me;
   bool _sharing = false;
   String? _familyId;
-  bool _loading = true;
+
+  // Built once, so rebuilds never touch the map's camera or gestures.
+  late final MapOptions _options = MapOptions(
+    initialCenter: const LatLng(20.59, 78.96),
+    initialZoom: 4,
+    minZoom: 2,
+    maxZoom: 19,
+    interactionOptions: const InteractionOptions(
+      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+    ),
+    onMapReady: _onMapReady,
+  );
 
   @override
   void initState() {
@@ -51,6 +64,43 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
     }
   }
 
+  // Opens directly on the user's own location.
+  void _onMapReady() {
+    _locateMe(silent: true);
+  }
+
+  Future<bool> _locateMe({bool silent = false}) async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        if (!silent) _snack('Turn on location services.');
+        return false;
+      }
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        if (!silent) _snack('Location permission is needed to show where you are.');
+        return false;
+      }
+      final p = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 20),
+        ),
+      );
+      if (!mounted) return false;
+      final pt = LatLng(p.latitude, p.longitude);
+      setState(() => _me = pt);
+      _map.move(pt, 16);
+      return true;
+    } catch (_) {
+      if (!silent) _snack('Could not get your location.');
+      return false;
+    }
+  }
+
   Future<void> _loadFamily() async {
     try {
       final res = await ApiService.instance.get('/api/families/mine');
@@ -58,12 +108,13 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
     } catch (_) {
       _familyId = null;
     }
+    if (mounted) setState(() {});
     await _refreshLocations();
   }
 
   Future<void> _refreshLocations() async {
     if (_familyId == null) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() => _family = []);
       return;
     }
     try {
@@ -86,10 +137,8 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
           recorded == null || loc['stale'] != false,
         ));
       }
-      if (mounted) setState(() { _family = list; _loading = false; });
-    } on ApiException {
-      if (mounted) setState(() => _loading = false);
-    }
+      if (mounted) setState(() => _family = list);
+    } catch (_) {}
   }
 
   Future<void> _sendLocation(double lat, double lng, double accuracy) async {
@@ -102,9 +151,11 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
 
   Future<void> _startStreaming() async {
     final me = await _locationService.getCurrentLocation();
+    if (mounted) setState(() => _me = LatLng(me.latitude, me.longitude));
     await _sendLocation(me.latitude, me.longitude, me.accuracy);
     await _posSub?.cancel();
     _posSub = _locationService.streamLocation().listen((pos) async {
+      if (mounted) setState(() => _me = LatLng(pos.latitude, pos.longitude));
       await _sendLocation(pos.latitude, pos.longitude, pos.accuracy);
       _refreshLocations();
     });
@@ -144,15 +195,27 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
   }
 
   void _fitAll() {
-    if (_family.isEmpty) return;
-    if (_family.length == 1) {
-      _map.move(_family.first.point, 15);
+    final points = <LatLng>[
+      for (final f in _family) f.point,
+      if (_me != null) _me!,
+    ];
+    if (points.isEmpty) return;
+    if (points.length == 1) {
+      _map.move(points.first, 15);
       return;
     }
     _map.fitCamera(CameraFit.bounds(
-      bounds: LatLngBounds.fromPoints(_family.map((f) => f.point).toList()),
+      bounds: LatLngBounds.fromPoints(points),
       padding: const EdgeInsets.all(64),
     ));
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScaleEvent) {
+      final cam = _map.camera;
+      final change = math.log(event.scale) / math.ln2 * 2;
+      _map.move(cam.center, (cam.zoom + change).clamp(2.0, 19.0));
+    }
   }
 
   void _zoomBy(double delta) {
@@ -202,129 +265,97 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
     );
   }
 
+  Widget _meMarker() => Container(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.blue,
+          border: Border.all(color: Colors.white, width: 3),
+          boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black45)],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('FamSafe'),
         actions: [
-          IconButton(onPressed: _refreshLocations, icon: const Icon(Icons.refresh)),
+          IconButton(onPressed: _loadFamily, icon: const Icon(Icons.refresh)),
           Tooltip(
-            message: _sharing ? 'Sharing your location' : 'Not sharing',
-            child: Switch(value: _sharing, onChanged: _toggleSharing),
+            message: _familyId == null
+                ? 'Join a family to share'
+                : (_sharing ? 'Sharing your location' : 'Not sharing'),
+            child: Switch(
+              value: _sharing,
+              onChanged: _familyId == null ? null : _toggleSharing,
+            ),
           ),
         ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _familyId == null
-              ? _noFamily(context)
-              : Stack(
-                  children: [
-                    FlutterMap(
-                      mapController: _map,
-                      options: MapOptions(
-                        initialCenter: _family.isNotEmpty
-                            ? _family.first.point
-                            : const LatLng(20.59, 78.96),
-                        initialZoom: _family.isNotEmpty ? 14 : 4,
-                      ),
-                      children: [
-                        TileLayer(
-                          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.famsafe.famsafe',
-                        ),
-                        MarkerLayer(
-                          markers: [
-                            for (final f in _family)
-                              Marker(
-                                point: f.point,
-                                width: 48,
-                                height: 48,
-                                child: _marker(f),
-                              ),
-                          ],
-                        ),
-                        const SimpleAttributionWidget(
-                          source: Text('OpenStreetMap contributors'),
-                        ),
-                      ],
-                    ),
-                    if (_family.isEmpty)
-                      const Positioned(
-                        left: 16, right: 16, top: 16,
-                        child: Card(
-                          child: Padding(
-                            padding: EdgeInsets.all(16),
-                            child: Text(
-                              'No family members are sharing their location yet. '
-                              'Use the switch above to share yours.',
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
-                        ),
-                      ),
-                    Positioned(
-                      right: 12, bottom: 24,
-                      child: Column(
-                        children: [
-                          FloatingActionButton.small(
-                            heroTag: 'fit',
-                            tooltip: 'Show everyone',
-                            onPressed: _fitAll,
-                            child: const Icon(Icons.zoom_out_map),
-                          ),
-                          const SizedBox(height: 8),
-                          FloatingActionButton.small(
-                            heroTag: 'zin',
-                            tooltip: 'Zoom in',
-                            onPressed: () => _zoomBy(1),
-                            child: const Icon(Icons.add),
-                          ),
-                          const SizedBox(height: 8),
-                          FloatingActionButton.small(
-                            heroTag: 'zout',
-                            tooltip: 'Zoom out',
-                            onPressed: () => _zoomBy(-1),
-                            child: const Icon(Icons.remove),
-                          ),
-                        ],
-                      ),
-                    ),
+      body: Stack(
+        children: [
+          Listener(onPointerSignal: _onPointerSignal, child: FlutterMap(
+            mapController: _map,
+            options: _options,
+            children: [
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'com.famsafe.famsafe',
+                maxNativeZoom: 19,
+              ),
+              MarkerLayer(
+                markers: [
+                  for (final f in _family)
+                    Marker(point: f.point, width: 48, height: 48, child: _marker(f)),
+                ],
+              ),
+              if (_me != null)
+                MarkerLayer(
+                  markers: [
+                    Marker(point: _me!, width: 22, height: 22, child: _meMarker()),
                   ],
                 ),
-    );
-  }
-
-  Widget _noFamily(BuildContext context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.family_restroom, size: 64),
-              const SizedBox(height: 16),
-              const Text('Create or join a family to start sharing locations.',
-                  textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: () async {
-                  await Navigator.push(context,
-                      MaterialPageRoute(builder: (_) => const CreateFamilyScreen()));
-                  _loadFamily();
-                },
-                child: const Text('Create Family'),
-              ),
-              TextButton(
-                onPressed: () async {
-                  await Navigator.push(context,
-                      MaterialPageRoute(builder: (_) => const JoinFamilyScreen()));
-                  _loadFamily();
-                },
-                child: const Text('Join with invite code'),
+              const SimpleAttributionWidget(
+                source: Text('OpenStreetMap contributors'),
               ),
             ],
+          )),
+          Positioned(
+            right: 12, bottom: 24,
+            child: Column(
+              children: [
+                FloatingActionButton.small(
+                  heroTag: 'me',
+                  tooltip: 'My location',
+                  onPressed: () => _locateMe(),
+                  child: const Icon(Icons.my_location),
+                ),
+                const SizedBox(height: 8),
+                FloatingActionButton.small(
+                  heroTag: 'fit',
+                  tooltip: 'Show everyone',
+                  onPressed: _fitAll,
+                  child: const Icon(Icons.zoom_out_map),
+                ),
+                const SizedBox(height: 8),
+                FloatingActionButton.small(
+                  heroTag: 'zin',
+                  tooltip: 'Zoom in',
+                  onPressed: () => _zoomBy(1),
+                  child: const Icon(Icons.add),
+                ),
+                const SizedBox(height: 8),
+                FloatingActionButton.small(
+                  heroTag: 'zout',
+                  tooltip: 'Zoom out',
+                  onPressed: () => _zoomBy(-1),
+                  child: const Icon(Icons.remove),
+                ),
+              ],
+            ),
           ),
-        ),
-      );
+        ],
+      ),
+    );
+  }
 }
