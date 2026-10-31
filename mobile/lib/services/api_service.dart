@@ -1,4 +1,4 @@
-﻿import 'package:dio/dio.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../core/config.dart';
 
@@ -75,6 +75,9 @@ class ApiService {
       _send(() => dio.patch(path, data: data));
 
   Future<Map<String, dynamic>> delete(String path) => _send(() => dio.delete(path));
+
+  Future<Map<String, dynamic>> put(String path, {Object? data}) =>
+      _send(() => dio.put(path, data: data));
 
   Future<Map<String, dynamic>> _send(Future<Response> Function() call) async {
     try {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/api_service.dart';
+import '../trusted/trusted_contacts_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -83,6 +84,11 @@ Future<void> _checkIn(String status) async {
             onPressed: () => Navigator.pushNamed(context, '/sos'),
             icon: const Icon(Icons.sos, color: Colors.red),
             label: const Text('Emergency SOS', style: TextStyle(color: Colors.red))),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TrustedContactsScreen())),
+            icon: const Icon(Icons.contact_emergency_rounded),
+            label: const Text('Trusted Contacts')),
           const SizedBox(height: 12),
           OutlinedButton.icon(
             onPressed: () => auth.logout(),
