@@ -1,0 +1,1219 @@
+﻿
+
+===== server\src\models\TrustedAlert.js =====
+const mongoose = require('mongoose');
+
+const schema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    alertCode: { type: String, required: true, unique: true },
+    status: { type: String, enum: ['active', 'cancelled'], default: 'active' },
+    mode: { type: String, enum: ['sandbox', 'live'], default: 'sandbox' },
+    shareLocation: { type: Boolean, default: false },
+    // Coordinates are stored only when the user consented to location sharing.
+    latitude: { type: Number, default: null },
+    longitude: { type: Number, default: null },
+    accuracy: { type: Number, default: null },
+    shareTokenHash: { type: String, index: true, sparse: true }, // the plain token is never stored
+    shareExpiresAt: { type: Date, default: null },
+    shareRevokedAt: { type: Date, default: null },
+    cancelledAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+
+schema.index({ userId: 1, createdAt: -1 });
+
+module.exports = mongoose.model('TrustedAlert', schema);
+
+===== server\src\models\TrustedSettings.js =====
+const mongoose = require('mongoose');
+
+const schema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
+    // Consent: only when true does an SOS include a temporary location link.
+    shareLocationInSos: { type: Boolean, default: false },
+    linkMinutes: { type: Number, default: 60, min: 15, max: 720 },
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model('TrustedSettings', schema);
+
+===== server\src\routes\trustedAlert.routes.js =====
+const router = require('express').Router();
+const rateLimit = require('express-rate-limit');
+const TrustedAlert = require('../models/TrustedAlert');
+const NotificationRecord = require('../models/NotificationRecord');
+const svc = require('../services/trustedAlert.service');
+const { auth, loadUser } = require('../middleware/auth');
+const { asyncH } = require('../utils/asyncHandler');
+
+const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v));
+
+const sosLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? 1000 : 10,
+  keyGenerator: (req) => String(req.userId || 'anon'),
+  message: { error: 'Too many SOS requests. If this is a real emergency, call your local emergency number.' },
+});
+
+router.use(auth, loadUser);
+
+router.post('/', sosLimiter, asyncH(async (req, res) => {
+  const out = await svc.dispatch(req.user, req.body || {});
+  res.status(out.noRecipients ? 200 : 201).json(out);
+}));
+
+router.post('/:id/cancel', asyncH(async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid alert id' });
+  const r = await svc.cancel(req.user, req.params.id);
+  if (r.notFound) return res.status(404).json({ error: 'Alert not found' });
+  if (r.notActive) return res.status(409).json({ error: 'This alert is already cancelled' });
+  res.json({ ok: true, locationLinkRevoked: true, results: r.results });
+}));
+
+router.get('/:id', asyncH(async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid alert id' });
+  const alert = await TrustedAlert.findOne({ _id: req.params.id, userId: req.user._id })
+    .select('alertCode status mode shareLocation shareExpiresAt shareRevokedAt cancelledAt createdAt');
+  if (!alert) return res.status(404).json({ error: 'Alert not found' });
+  const recs = await NotificationRecord.find({ alertId: alert._id }).populate('contactId', 'contactName emergencyPriority');
+  res.json({
+    alert,
+    notifications: recs.map((r) => ({
+      contactName: r.contactId ? r.contactId.contactName : 'Deleted contact',
+      priority: r.contactId ? r.contactId.emergencyPriority : null,
+      channel: r.channel, kind: r.kind, status: r.status, attemptedAt: r.attemptedAt,
+    })),
+  });
+}));
+
+module.exports = router;
+
+===== server\src\services\trustedAlert.service.js =====
+const crypto = require('crypto');
+const TrustedContact = require('../models/TrustedContact');
+const TrustedSettings = require('../models/TrustedSettings');
+const TrustedAlert = require('../models/TrustedAlert');
+const NotificationRecord = require('../models/NotificationRecord');
+const sms = require('./sms.provider');
+const { cfg } = require('../config/trusted');
+const { hmac } = require('../utils/fieldCrypto');
+
+const inRange = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+
+// Sends (or, in sandbox mode, only records) one SMS and stores the attempt.
+async function deliver({ alert, contact, text, kind, mode, c }) {
+  const rec = await NotificationRecord.create({
+    alertId: alert._id, contactId: contact._id, userId: alert.userId,
+    channel: 'sms', kind, status: 'queued', attemptedAt: new Date(),
+  });
+  let status;
+  let providerRef = null;
+  let errorCode = null;
+  try {
+    if (mode !== 'live') {
+      status = 'sandbox'; // nothing leaves the server
+    } else if (!sms.smsConfigured()) {
+      status = 'not_configured';
+    } else {
+      const cb = c.publicUrl ? `${c.publicUrl}/api/webhooks/twilio-sms` : undefined;
+      const r = await sms.sendSms(contact.getPhone(), text, cb);
+      if (r.ok) { status = 'sent'; providerRef = r.sid || null; } // accepted by the provider, NOT confirmed delivered
+      else { status = 'failed'; errorCode = String(r.code || r.status || 'provider_error'); }
+    }
+  } catch (_) {
+    status = 'failed'; errorCode = 'exception';
+  }
+  rec.status = status; rec.providerRef = providerRef; rec.errorCode = errorCode;
+  await rec.save();
+  return {
+    contactId: String(contact._id), name: contact.contactName, priority: contact.emergencyPriority,
+    channel: 'sms', status, confirmedDelivered: false,
+  };
+}
+
+async function dispatch(user, body) {
+  const hasCoords = inRange(body.latitude, -90, 90) && inRange(body.longitude, -180, 180);
+  const settings = await TrustedSettings.findOne({ userId: user._id });
+  const wantShare = !!(settings && settings.shareLocationInSos) && hasCoords;
+
+  // Only verified contacts with SOS alerts switched on, highest priority first.
+  const contacts = await TrustedContact.find({
+    userId: user._id, verificationStatus: 'verified', receiveSosAlerts: true,
+  }).sort({ emergencyPriority: 1, createdAt: 1 });
+  if (!contacts.length) return { noRecipients: true, results: [], alert: null };
+
+  const c = cfg();
+  const mode = c.mode;
+  const base = c.publicUrl || (mode === 'sandbox' ? `http://localhost:${process.env.PORT || 4000}` : '');
+  const token = wantShare && base ? crypto.randomBytes(24).toString('base64url') : null;
+  const minutes = Math.min(720, Math.max(15, (settings && settings.linkMinutes) || 60));
+
+  const alertDoc = {
+    userId: user._id, alertCode: 'SOS-' + crypto.randomBytes(4).toString('hex').toUpperCase(),
+    mode, shareLocation: !!token,
+  };
+  if (token) {
+    alertDoc.latitude = body.latitude; alertDoc.longitude = body.longitude;
+    alertDoc.accuracy = inRange(body.accuracy, 0, 1e6) ? body.accuracy : null;
+    alertDoc.shareTokenHash = hmac('share:' + token);
+    alertDoc.shareExpiresAt = new Date(Date.now() + minutes * 60000);
+  }
+  const alert = await TrustedAlert.create(alertDoc);
+
+  const link = token ? `${base}/s/${token}` : null;
+  const text = `FamSafe SOS: ${user.name} needs help.` +
+    (link ? ` Location (temporary link): ${link}` : '') + ` Ref ${alert.alertCode}`;
+
+  const results = await Promise.all(contacts.map((contact) => deliver({ alert, contact, text, kind: 'alert', mode, c })));
+
+  const out = {
+    noRecipients: false,
+    alert: { id: String(alert._id), alertCode: alert.alertCode, status: alert.status, mode },
+    results,
+    locationRequested: wantShare,
+    locationLinkIncluded: !!link,
+    linkExpiresAt: alert.shareExpiresAt,
+  };
+  if (mode === 'sandbox') out.preview = text; // so you can test the link without sending anything
+  return out;
+}
+
+async function cancel(user, alertId) {
+  const alert = await TrustedAlert.findOne({ _id: alertId, userId: user._id });
+  if (!alert) return { notFound: true };
+  if (alert.status !== 'active') return { notActive: true };
+  alert.status = 'cancelled';
+  alert.cancelledAt = new Date();
+  alert.shareRevokedAt = new Date(); // the link stops working immediately
+  await alert.save();
+
+  const c = cfg();
+  const recs = await NotificationRecord.find({
+    alertId: alert._id, kind: 'alert', status: { $in: ['sent', 'delivered', 'sandbox'] },
+  });
+  const contacts = await TrustedContact.find({ _id: { $in: recs.map((r) => r.contactId) } });
+  const text = `FamSafe: ${user.name} cancelled the SOS alert. Ref ${alert.alertCode}`;
+  const results = await Promise.all(contacts.map((contact) => deliver({ alert, contact, text, kind: 'cancel', mode: alert.mode, c })));
+  return { ok: true, results };
+}
+
+module.exports = { dispatch, cancel };
+
+===== server\src\routes\webhook.routes.js =====
+const express = require('express');
+const NotificationRecord = require('../models/NotificationRecord');
+const sms = require('../services/sms.provider');
+const { cfg } = require('../config/trusted');
+const { asyncH } = require('../utils/asyncHandler');
+
+const router = express.Router();
+
+// Twilio message status callback. Signed by Twilio; unsigned or bad requests are rejected.
+// This is the ONLY place a record can become "delivered".
+router.post('/twilio-sms', express.urlencoded({ extended: false }), asyncH(async (req, res) => {
+  const c = cfg();
+  if (!c.token || !c.publicUrl) return res.sendStatus(503);
+  const ok = sms.verifySignature(`${c.publicUrl}/api/webhooks/twilio-sms`, req.body || {}, req.get('X-Twilio-Signature'));
+  if (!ok) return res.sendStatus(403);
+
+  const sid = String((req.body && req.body.MessageSid) || '');
+  const st = String((req.body && req.body.MessageStatus) || '').toLowerCase();
+  if (!sid) return res.sendStatus(400);
+
+  if (st === 'delivered') {
+    await NotificationRecord.updateOne({ providerRef: sid }, { $set: { status: 'delivered', errorCode: null } });
+  } else if (st === 'failed' || st === 'undelivered') {
+    await NotificationRecord.updateOne(
+      { providerRef: sid, status: { $ne: 'delivered' } },
+      { $set: { status: 'failed', errorCode: String(req.body.ErrorCode || st) } }
+    );
+  }
+  res.sendStatus(204);
+}));
+
+module.exports = router;
+
+===== server\src\config\trusted.js =====
+require('dotenv').config();
+
+// Read at call time so tests can change process.env.
+function cfg() {
+  const e = process.env;
+  return {
+    sid: e.FAMSAFE_TWILIO_ACCOUNT_SID || '',
+    token: e.FAMSAFE_TWILIO_AUTH_TOKEN || '',
+    verifySid: e.FAMSAFE_TWILIO_VERIFY_SERVICE_SID || '',
+    smsFrom: e.FAMSAFE_TWILIO_SMS_FROM || '', // a +number, or a Messaging Service SID starting with MG
+    mode: String(e.FAMSAFE_NOTIFY_MODE || 'sandbox').toLowerCase() === 'live' ? 'live' : 'sandbox',
+    publicUrl: String(e.FAMSAFE_PUBLIC_URL || '').replace(/\/+$/, ''),
+  };
+}
+
+module.exports = { cfg };
+
+===== server\src\utils\fieldCrypto.js =====
+const crypto = require('crypto');
+
+let cache = null;
+function keys() {
+  const base = process.env.FAMSAFE_DATA_KEY || process.env.FAMSAFE_JWT_SECRET || '';
+  if (!base) throw new Error('Set FAMSAFE_DATA_KEY (or FAMSAFE_JWT_SECRET) to protect contact data');
+  if (cache && cache.base === base) return cache;
+  const derive = (info) => Buffer.from(crypto.hkdfSync('sha256', base, 'famsafe-salt', info, 32));
+  cache = { base, enc: derive('field-enc'), mac: derive('field-mac') };
+  return cache;
+}
+
+// AES-256-GCM. Output: v1:iv:tag:ciphertext (all base64)
+function encrypt(text) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', keys().enc, iv);
+  const ct = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+  return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), ct.toString('base64')].join(':');
+}
+
+function decrypt(blob) {
+  const [v, iv, tag, ct] = String(blob).split(':');
+  if (v !== 'v1') throw new Error('Unknown ciphertext version');
+  const d = crypto.createDecipheriv('aes-256-gcm', keys().enc, Buffer.from(iv, 'base64'));
+  d.setAuthTag(Buffer.from(tag, 'base64'));
+  return Buffer.concat([d.update(Buffer.from(ct, 'base64')), d.final()]).toString('utf8');
+}
+
+// Keyed hash: used for duplicate detection and share-link tokens. Not reversible.
+function hmac(value) {
+  return crypto.createHmac('sha256', keys().mac).update(String(value)).digest('hex');
+}
+
+module.exports = { encrypt, decrypt, hmac };
+
+===== server\src\utils\asyncHandler.js =====
+// Wraps an async route handler and forwards errors to Express.
+// Returns a normal middleware function, never a Promise.
+const asyncH = (fn) => (req, res, next) => {
+  Promise.resolve(fn(req, res, next)).catch(next);
+};
+module.exports = asyncH;
+module.exports.asyncH = asyncH;
+module.exports.asyncHandler = asyncH;
+
+===== server\tests\trusted.test.js =====
+process.env.NODE_ENV = 'test';
+process.env.FAMSAFE_NOTIFY_MODE = 'sandbox';
+delete process.env.FAMSAFE_PUBLIC_URL;
+
+jest.mock('../src/services/sms.provider', () => ({
+  otpConfigured: jest.fn(() => true),
+  smsConfigured: jest.fn(() => true),
+  startVerification: jest.fn(async () => ({ ok: true })),
+  checkVerification: jest.fn(async (phone, code) => ({ ok: true, approved: code === '123456' })),
+  sendSms: jest.fn(async () => ({ ok: true, sid: 'SMtest' })),
+  verifySignature: jest.fn(() => true),
+}));
+
+const express = require('express');
+const request = require('supertest');
+const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
+const { MongoMemoryServer } = require('mongodb-memory-server');
+const { JWT_SECRET } = require('../src/config/env');
+const User = require('../src/models/User');
+const TrustedContact = require('../src/models/TrustedContact');
+const TrustedAlert = require('../src/models/TrustedAlert');
+const NotificationRecord = require('../src/models/NotificationRecord');
+const TrustedSettings = require('../src/models/TrustedSettings');
+const sms = require('../src/services/sms.provider');
+
+jest.setTimeout(120000);
+
+let mongod; let app; let seq = 0;
+
+beforeAll(async () => {
+  mongod = await MongoMemoryServer.create();
+  await mongoose.connect(mongod.getUri());
+  await Promise.all([TrustedContact.init(), TrustedAlert.init()]);
+  app = express();
+  app.use(express.json());
+  app.use('/api/trusted-contacts', require('../src/routes/trustedContacts.routes'));
+  app.use('/api/trusted-alerts', require('../src/routes/trustedAlert.routes'));
+  app.use('/s', require('../src/routes/share.routes'));
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
+});
+afterAll(async () => { await mongoose.disconnect(); if (mongod) await mongod.stop(); });
+beforeEach(async () => {
+  jest.clearAllMocks();
+  process.env.FAMSAFE_NOTIFY_MODE = 'sandbox';
+  delete process.env.FAMSAFE_PUBLIC_URL;
+  await Promise.all([User, TrustedContact, TrustedAlert, NotificationRecord, TrustedSettings].map((m) => m.deleteMany({})));
+});
+
+async function makeUser(name) {
+  seq += 1;
+  const user = await User.create({ name, email: `t${seq}@test.io`, passwordHash: 'x', phoneNumber: '' });
+  const token = jwt.sign({ sub: String(user._id) }, JWT_SECRET, { expiresIn: '1h' });
+  return { user, token };
+}
+const as = (t) => ({ Authorization: `Bearer ${t}` });
+const NUM_IN = '9876543210';
+const NUM_GB1 = '7911123456';
+const NUM_GB2 = '7400123456';
+const add = (token, over = {}) => request(app).post('/api/trusted-contacts').set(as(token)).send({
+  contactName: 'Asha Rao', relationship: 'Mother', countryCode: 'IN', phoneNumber: NUM_IN, emergencyPriority: 1, ...over,
+});
+const gb = (n) => ({ countryCode: 'GB', phoneNumber: n });
+const markVerified = (id) => TrustedContact.updateOne({ _id: id }, { verificationStatus: 'verified', verifiedAt: new Date() });
+
+describe('adding, editing, deleting', () => {
+  test('adds a contact; phone is encrypted at rest and masked in lists', async () => {
+    const { token } = await makeUser('Shara');
+    const r = await add(token);
+    expect(r.status).toBe(201);
+    expect(r.body.contact.verificationStatus).toBe('unverified');
+    expect(r.body.contact.phoneNumber).toBe('+919876543210');
+    const list = await request(app).get('/api/trusted-contacts').set(as(token));
+    expect(list.body.contacts).toHaveLength(1);
+    expect(JSON.stringify(list.body)).not.toContain(NUM_IN);
+    const raw = await TrustedContact.collection.findOne({});
+    expect(JSON.stringify(raw)).not.toContain(NUM_IN);
+  });
+
+  test('edits fields; verification status cannot be edited directly', async () => {
+    const { token } = await makeUser('Shara');
+    const { body } = await add(token);
+    const id = body.contact.id;
+    const r = await request(app).patch(`/api/trusted-contacts/${id}`).set(as(token))
+      .send({ contactName: 'Asha R', relationship: 'Friend', verificationStatus: 'verified' });
+    expect(r.status).toBe(200);
+    expect(r.body.contact.contactName).toBe('Asha R');
+    expect(r.body.contact.relationship).toBe('Friend');
+    expect(r.body.contact.verificationStatus).toBe('unverified');
+  });
+
+  test('changing the phone number resets verification', async () => {
+    const { token } = await makeUser('Shara');
+    const { body } = await add(token);
+    await markVerified(body.contact.id);
+    const r = await request(app).patch(`/api/trusted-contacts/${body.contact.id}`).set(as(token)).send(gb(NUM_GB1));
+    expect(r.status).toBe(200);
+    expect(r.body.contact.phoneNumber).toBe('+447911123456');
+    expect(r.body.contact.verificationStatus).toBe('unverified');
+  });
+
+  test('deletes a contact', async () => {
+    const { token } = await makeUser('Shara');
+    const { body } = await add(token);
+    expect((await request(app).delete(`/api/trusted-contacts/${body.contact.id}`).set(as(token))).status).toBe(200);
+    expect((await request(app).get(`/api/trusted-contacts/${body.contact.id}`).set(as(token))).status).toBe(404);
+  });
+
+  test('rejects invalid phone numbers, names, relationships and emails', async () => {
+    const { token } = await makeUser('Shara');
+    expect((await add(token, { phoneNumber: '12345' })).status).toBe(400);
+    expect((await add(token, { phoneNumber: '5876543210' })).status).toBe(400);
+    expect((await add(token, { phoneNumber: 'abcdefghij' })).status).toBe(400);
+    expect((await add(token, { countryCode: 'ZZ' })).status).toBe(400);
+    expect((await add(token, { contactName: 'A' })).status).toBe(400);
+    expect((await add(token, { relationship: 'Boss' })).status).toBe(400);
+    expect((await add(token, { email: 'not-an-email' })).status).toBe(400);
+  });
+
+  test('accepts an optional email and Indian formats', async () => {
+    const { token } = await makeUser('Shara');
+    const r = await add(token, { email: 'Asha@Example.com', phoneNumber: '+91 98765 43210' });
+    expect(r.status).toBe(201);
+    expect(r.body.contact.email).toBe('asha@example.com');
+  });
+});
+
+describe('duplicates and priority', () => {
+  test('same number in different formats is a duplicate for the same user only', async () => {
+    const a = await makeUser('A'); const b = await makeUser('B');
+    expect((await add(a.token)).status).toBe(201);
+    expect((await add(a.token, { phoneNumber: '+91 98765 43210' })).status).toBe(409);
+    expect((await add(a.token, { phoneNumber: '09876543210' })).status).toBe(409);
+    expect((await add(b.token)).status).toBe(201);
+  });
+
+  test('priority is validated and changeable', async () => {
+    const { token } = await makeUser('A');
+    expect((await add(token, { emergencyPriority: 0 })).status).toBe(400);
+    expect((await add(token, { emergencyPriority: 6 })).status).toBe(400);
+    const { body } = await add(token, { emergencyPriority: 3 });
+    const r = await request(app).patch(`/api/trusted-contacts/${body.contact.id}`).set(as(token)).send({ emergencyPriority: 1 });
+    expect(r.body.contact.emergencyPriority).toBe(1);
+    expect((await request(app).patch(`/api/trusted-contacts/${body.contact.id}`).set(as(token)).send({ emergencyPriority: 9 })).status).toBe(400);
+  });
+});
+
+describe('unauthorized access', () => {
+  test('no token is rejected; another user cannot see, edit, delete or verify', async () => {
+    const a = await makeUser('A'); const eve = await makeUser('Eve');
+    const { body } = await add(a.token);
+    const id = body.contact.id;
+    expect((await request(app).get('/api/trusted-contacts')).status).toBe(401);
+    expect((await request(app).get(`/api/trusted-contacts/${id}`).set(as(eve.token))).status).toBe(404);
+    expect((await request(app).patch(`/api/trusted-contacts/${id}`).set(as(eve.token)).send({ contactName: 'Hacked' })).status).toBe(404);
+    expect((await request(app).delete(`/api/trusted-contacts/${id}`).set(as(eve.token))).status).toBe(404);
+    expect((await request(app).post(`/api/trusted-contacts/${id}/otp/send`).set(as(eve.token))).status).toBe(404);
+    const list = await request(app).get('/api/trusted-contacts').set(as(eve.token));
+    expect(list.body.contacts).toHaveLength(0);
+    expect((await TrustedContact.findById(id)).contactName).toBe('Asha Rao');
+  });
+});
+
+describe('OTP verification', () => {
+  const send = (t, id) => request(app).post(`/api/trusted-contacts/${id}/otp/send`).set(as(t));
+  const verify = (t, id, code) => request(app).post(`/api/trusted-contacts/${id}/otp/verify`).set(as(t)).send({ code });
+
+  test('send, wrong code, then right code verifies', async () => {
+    const { token } = await makeUser('A');
+    const { body } = await add(token); const id = body.contact.id;
+    const s = await send(token, id);
+    expect(s.status).toBe(200);
+    expect(sms.startVerification).toHaveBeenCalledTimes(1);
+    expect((await TrustedContact.findById(id)).verificationStatus).toBe('pending');
+    const bad = await verify(token, id, '000000');
+    expect(bad.status).toBe(400);
+    expect(bad.body.attemptsLeft).toBe(4);
+    expect((await TrustedContact.findById(id)).verificationStatus).toBe('pending');
+    const good = await verify(token, id, '123456');
+    expect(good.status).toBe(200);
+    expect(good.body.contact.verificationStatus).toBe('verified');
+  });
+
+  test('cannot verify without requesting a code first', async () => {
+    const { token } = await makeUser('A');
+    const { body } = await add(token);
+    expect((await verify(token, body.contact.id, '123456')).status).toBe(410);
+    expect((await TrustedContact.findById(body.contact.id)).verificationStatus).toBe('unverified');
+  });
+
+  test('resend is rate limited', async () => {
+    const { token } = await makeUser('A');
+    const { body } = await add(token);
+    expect((await send(token, body.contact.id)).status).toBe(200);
+    const again = await send(token, body.contact.id);
+    expect(again.status).toBe(429);
+    expect(sms.startVerification).toHaveBeenCalledTimes(1);
+  });
+
+  test('maximum verification attempts, even with the right code afterwards', async () => {
+    const { token } = await makeUser('A');
+    const { body } = await add(token); const id = body.contact.id;
+    await send(token, id);
+    for (let i = 0; i < 5; i += 1) expect((await verify(token, id, '000000')).status).toBe(400);
+    expect((await verify(token, id, '123456')).status).toBe(429);
+    expect((await TrustedContact.findById(id)).verificationStatus).toBe('pending');
+  });
+
+  test('expired code is rejected', async () => {
+    const { token } = await makeUser('A');
+    const { body } = await add(token); const id = body.contact.id;
+    await send(token, id);
+    await TrustedContact.updateOne({ _id: id }, { otpExpiresAt: new Date(Date.now() - 1000) });
+    expect((await verify(token, id, '123456')).status).toBe(410);
+  });
+
+  test('provider not configured shows setup-required, never success', async () => {
+    const { token } = await makeUser('A');
+    const { body } = await add(token);
+    sms.otpConfigured.mockReturnValueOnce(false);
+    const s = await send(token, body.contact.id);
+    expect(s.status).toBe(503);
+    expect(s.body.setupRequired).toBe(true);
+    expect((await TrustedContact.findById(body.contact.id)).verificationStatus).toBe('unverified');
+  });
+
+  test('provider failure does not mark the contact pending', async () => {
+    const { token } = await makeUser('A');
+    const { body } = await add(token);
+    sms.startVerification.mockResolvedValueOnce({ ok: false, status: 500 });
+    expect((await send(token, body.contact.id)).status).toBe(502);
+    expect((await TrustedContact.findById(body.contact.id)).verificationStatus).toBe('unverified');
+  });
+});
+
+describe('SOS integration', () => {
+  const sos = (t, body = {}) => request(app).post('/api/trusted-alerts').set(as(t)).send(body);
+
+  async function seed(token) {
+    const a = (await add(token, { contactName: 'Second', emergencyPriority: 2, ...gb(NUM_GB1) })).body.contact;
+    const b = (await add(token, { contactName: 'First', emergencyPriority: 1 })).body.contact;
+    const c = (await add(token, { contactName: 'Unverified', emergencyPriority: 1, ...gb(NUM_GB2) })).body.contact;
+    const d = (await add(token, { contactName: 'Muted', emergencyPriority: 1, countryCode: 'IN', phoneNumber: '9123456780', receiveSosAlerts: false })).body.contact;
+    return { a, b, c, d };
+  }
+
+  test('no recipients: nothing is sent and the response says so', async () => {
+    const { token } = await makeUser('A');
+    const r = await sos(token);
+    expect(r.status).toBe(200);
+    expect(r.body.noRecipients).toBe(true);
+    expect(await TrustedAlert.countDocuments()).toBe(0);
+  });
+
+  test('only verified contacts with SOS on are chosen, ordered by priority; sandbox sends nothing', async () => {
+    const { token } = await makeUser('A');
+    const { a, b, d } = await seed(token);
+    await Promise.all([markVerified(a.id), markVerified(b.id), markVerified(d.id)]);
+    const r = await sos(token);
+    expect(r.status).toBe(201);
+    expect(r.body.results.map((x) => x.name)).toEqual(['First', 'Second']);
+    expect(r.body.results.every((x) => x.status === 'sandbox' && x.confirmedDelivered === false)).toBe(true);
+    expect(sms.sendSms).not.toHaveBeenCalled();
+    expect(await NotificationRecord.countDocuments({ alertId: r.body.alert.id })).toBe(2);
+  });
+
+  test('live mode: a provider failure is recorded as failed and nothing is claimed delivered', async () => {
+    process.env.FAMSAFE_NOTIFY_MODE = 'live';
+    const { token } = await makeUser('A');
+    const { a, b } = await seed(token);
+    await Promise.all([markVerified(a.id), markVerified(b.id)]);
+    sms.sendSms.mockResolvedValueOnce({ ok: false, status: 500, code: 'boom' }).mockResolvedValueOnce({ ok: true, sid: 'SM123' });
+    const r = await sos(token);
+    expect(r.body.results.map((x) => x.status)).toEqual(['failed', 'sent']);
+    expect(r.body.results.some((x) => x.status === 'delivered')).toBe(false);
+  });
+
+  test('no location link without consent', async () => {
+    const { token } = await makeUser('A');
+    const { b } = await seed(token);
+    await markVerified(b.id);
+    const r = await sos(token, { latitude: 13.08, longitude: 80.27 });
+    expect(r.body.locationLinkIncluded).toBe(false);
+    expect(r.body.preview).not.toContain('/s/');
+    const alert = await TrustedAlert.findById(r.body.alert.id);
+    expect(alert.latitude).toBeNull();
+  });
+
+  test('with consent: link works, then cancel revokes it', async () => {
+    const { token } = await makeUser('A');
+    const { b } = await seed(token);
+    await markVerified(b.id);
+    expect((await request(app).put('/api/trusted-contacts/settings').set(as(token)).send({ shareLocationInSos: true })).status).toBe(200);
+    const r = await sos(token, { latitude: 13.08, longitude: 80.27, accuracy: 10 });
+    expect(r.body.locationLinkIncluded).toBe(true);
+    const tok = /\/s\/([A-Za-z0-9_-]+)/.exec(r.body.preview)[1];
+    const ok = await request(app).get(`/s/${tok}`);
+    expect(ok.status).toBe(200);
+    expect(ok.text).toContain('openstreetmap');
+    const stored = await TrustedAlert.findById(r.body.alert.id);
+    expect(stored.shareTokenHash).not.toContain(tok);
+
+    const c = await request(app).post(`/api/trusted-alerts/${r.body.alert.id}/cancel`).set(as(token));
+    expect(c.status).toBe(200);
+    expect((await request(app).get(`/s/${tok}`)).status).toBe(410);
+    expect((await request(app).post(`/api/trusted-alerts/${r.body.alert.id}/cancel`).set(as(token))).status).toBe(409);
+  });
+
+  test('expired link and bogus tokens are gone', async () => {
+    const { token } = await makeUser('A');
+    const { b } = await seed(token);
+    await markVerified(b.id);
+    await request(app).put('/api/trusted-contacts/settings').set(as(token)).send({ shareLocationInSos: true });
+    const r = await sos(token, { latitude: 13.08, longitude: 80.27 });
+    const tok = /\/s\/([A-Za-z0-9_-]+)/.exec(r.body.preview)[1];
+    await TrustedAlert.updateOne({}, { shareExpiresAt: new Date(Date.now() - 1000) });
+    expect((await request(app).get(`/s/${tok}`)).status).toBe(410);
+    expect((await request(app).get('/s/not-a-real-token')).status).toBe(410);
+  });
+
+  test("another user cannot cancel or read someone else's alert", async () => {
+    const a = await makeUser('A'); const eve = await makeUser('Eve');
+    const { b } = await seed(a.token);
+    await markVerified(b.id);
+    const r = await sos(a.token);
+    expect((await request(app).post(`/api/trusted-alerts/${r.body.alert.id}/cancel`).set(as(eve.token))).status).toBe(404);
+    expect((await request(app).get(`/api/trusted-alerts/${r.body.alert.id}`).set(as(eve.token))).status).toBe(404);
+    const mine = await request(app).get(`/api/trusted-alerts/${r.body.alert.id}`).set(as(a.token));
+    expect(mine.status).toBe(200);
+    expect(mine.body.notifications[0].contactName).toBe('First');
+  });
+});
+
+===== mobile\lib\screens\trusted\trusted_api.dart =====
+import '../../services/api_service.dart';
+
+const kRelationships = ['Mother', 'Father', 'Brother', 'Sister', 'Friend', 'Spouse', 'Other'];
+
+class Country {
+  const Country(this.iso, this.dial, this.name);
+  final String iso, dial, name;
+}
+
+const kCountries = [
+  Country('IN', '91', 'India'),
+  Country('US', '1', 'United States'),
+  Country('CA', '1', 'Canada'),
+  Country('GB', '44', 'United Kingdom'),
+  Country('AE', '971', 'UAE'),
+  Country('SG', '65', 'Singapore'),
+  Country('AU', '61', 'Australia'),
+];
+
+class TrustedContact {
+  TrustedContact({
+    required this.id, required this.name, required this.relationship, required this.phoneMasked,
+    required this.countryIso, required this.email, required this.status, required this.priority,
+    required this.receiveSos, this.phoneNumber, this.verifiedAt,
+  });
+  final String id, name, relationship, phoneMasked, countryIso, email, status;
+  final String? phoneNumber; // full number: only present in single-contact responses
+  final int priority;
+  final bool receiveSos;
+  final DateTime? verifiedAt;
+
+  bool get verified => status == 'verified';
+
+  factory TrustedContact.fromJson(Map<String, dynamic> j) => TrustedContact(
+        id: '${j['id']}',
+        name: '${j['contactName']}',
+        relationship: '${j['relationship']}',
+        phoneMasked: '${j['phoneMasked'] ?? ''}',
+        countryIso: '${j['phoneCountry'] ?? 'IN'}',
+        email: '${j['email'] ?? ''}',
+        status: '${j['verificationStatus'] ?? 'unverified'}',
+        priority: (j['emergencyPriority'] as num?)?.toInt() ?? 1,
+        receiveSos: j['receiveSosAlerts'] != false,
+        phoneNumber: j['phoneNumber']?.toString(),
+        verifiedAt: DateTime.tryParse('${j['verifiedAt']}'),
+      );
+}
+
+class ProviderStatus {
+  ProviderStatus(this.otpConfigured, this.smsConfigured, this.mode);
+  final bool otpConfigured, smsConfigured;
+  final String mode;
+}
+
+class SosResult {
+  SosResult(this.name, this.priority, this.status);
+  final String name, status;
+  final int priority;
+}
+
+class SosDispatch {
+  SosDispatch({
+    required this.alertId, required this.mode, required this.noRecipients,
+    required this.linkIncluded, required this.results,
+  });
+  final String? alertId;
+  final String mode;
+  final bool noRecipients, linkIncluded;
+  final List<SosResult> results;
+
+  factory SosDispatch.fromJson(Map<String, dynamic> j) {
+    final a = j['alert'] is Map ? Map<String, dynamic>.from(j['alert']) : <String, dynamic>{};
+    final rs = j['results'] is List
+        ? (j['results'] as List)
+            .whereType<Map>()
+            .map((e) => SosResult('${e['name']}', (e['priority'] as num?)?.toInt() ?? 0, '${e['status']}'))
+            .toList()
+        : <SosResult>[];
+    return SosDispatch(
+      alertId: a['id']?.toString(),
+      mode: '${a['mode'] ?? 'sandbox'}',
+      noRecipients: j['noRecipients'] == true,
+      linkIncluded: j['locationLinkIncluded'] == true,
+      results: rs,
+    );
+  }
+}
+
+class TrustedApi {
+  static const _b = '/api/trusted-contacts';
+  static final _api = ApiService.instance;
+
+  static String err(Object e) =>
+      e is ApiException ? e.message : 'Could not reach the server. Check your connection and try again.';
+
+  static Map<String, dynamic> _m(dynamic v) => v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
+
+  static Future<List<TrustedContact>> list() async {
+    final r = await _api.get(_b);
+    final l = r['contacts'];
+    if (l is! List) return <TrustedContact>[];
+    return l.whereType<Map>().map((e) => TrustedContact.fromJson(Map<String, dynamic>.from(e))).toList();
+  }
+
+  static Future<TrustedContact> get(String id) async =>
+      TrustedContact.fromJson(_m((await _api.get('$_b/$id'))['contact']));
+
+  static Future<TrustedContact> create(Map<String, dynamic> body) async =>
+      TrustedContact.fromJson(_m((await _api.post(_b, data: body))['contact']));
+
+  static Future<TrustedContact> update(String id, Map<String, dynamic> body) async =>
+      TrustedContact.fromJson(_m((await _api.patch('$_b/$id', data: body))['contact']));
+
+  static Future<void> remove(String id) async {
+    await _api.delete('$_b/$id');
+  }
+
+  static Future<ProviderStatus> providerStatus() async {
+    final r = await _api.get('$_b/provider-status');
+    return ProviderStatus(r['otpConfigured'] == true, r['smsConfigured'] == true, '${r['mode'] ?? 'sandbox'}');
+  }
+
+  /// Returns the number of seconds before another code may be requested.
+  static Future<int> sendOtp(String id) async {
+    final r = await _api.post('$_b/$id/otp/send', data: <String, dynamic>{});
+    return (r['resendAfterSeconds'] as num?)?.toInt() ?? 60;
+  }
+
+  static Future<TrustedContact> verifyOtp(String id, String code) async =>
+      TrustedContact.fromJson(_m((await _api.post('$_b/$id/otp/verify', data: {'code': code}))['contact']));
+
+  static Future<bool> getShareSetting() async =>
+      (await _api.get('$_b/settings'))['shareLocationInSos'] == true;
+
+  static Future<void> setShareSetting(bool v) async {
+    await _api.put('$_b/settings', data: {'shareLocationInSos': v});
+  }
+
+  static Future<SosDispatch> dispatchSos(double? lat, double? lng, double? acc) async {
+    final r = await _api.post('/api/trusted-alerts', data: {'latitude': lat, 'longitude': lng, 'accuracy': acc});
+    return SosDispatch.fromJson(r);
+  }
+
+  static Future<void> cancelAlert(String alertId) async {
+    await _api.post('/api/trusted-alerts/$alertId/cancel', data: <String, dynamic>{});
+  }
+}
+
+===== mobile\lib\screens\trusted\trusted_widgets.dart =====
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'trusted_api.dart';
+
+const kViolet = Color(0xFF7C4DFF);
+const kIndigo = Color(0xFF3F51B5);
+const _kNavyBg = Color(0xFF000000);
+const _kNavyCard = Color(0xFF14141C);
+
+bool _isDark(BuildContext c) => Theme.of(c).brightness == Brightness.dark;
+Color trustedBg(BuildContext c) => _isDark(c) ? _kNavyBg : Theme.of(c).colorScheme.surface;
+Color trustedCard(BuildContext c) => _isDark(c) ? _kNavyCard : Theme.of(c).colorScheme.surfaceContainerLow;
+
+String initialsOf(String name) {
+  final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  if (parts.isEmpty) return '?';
+  if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+  return (parts.first.substring(0, 1) + parts.last.substring(0, 1)).toUpperCase();
+}
+
+class StatusPill extends StatelessWidget {
+  const StatusPill(this.icon, this.label, this.color, {super.key});
+  final IconData icon;
+  final String label;
+  final Color color;
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(color: color.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 4),
+          Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+        ]),
+      );
+}
+
+class VerificationChip extends StatelessWidget {
+  const VerificationChip(this.status, {super.key});
+  final String status;
+  @override
+  Widget build(BuildContext context) {
+    IconData icon;
+    String label;
+    Color color;
+    switch (status) {
+      case 'verified':
+        icon = Icons.verified_rounded;
+        label = 'Verified';
+        color = const Color(0xFF2E9E6B);
+        break;
+      case 'pending':
+        icon = Icons.hourglass_top_rounded;
+        label = 'Code sent';
+        color = const Color(0xFFE0A100);
+        break;
+      default:
+        icon = Icons.error_outline_rounded;
+        label = 'Not verified';
+        color = const Color(0xFFE0653B);
+    }
+    return StatusPill(icon, label, color);
+  }
+}
+
+class PriorityBadge extends StatelessWidget {
+  const PriorityBadge(this.priority, {super.key});
+  final int priority;
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: 'Emergency priority $priority (1 is alerted first)',
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          CircleAvatar(
+            radius: 16,
+            backgroundColor: kIndigo,
+            child: Text('$priority', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+          const SizedBox(height: 4),
+          Text('Priority', style: Theme.of(context).textTheme.labelSmall),
+        ]),
+      );
+}
+
+class LabeledDropdown<T> extends StatelessWidget {
+  const LabeledDropdown({
+    super.key, required this.label, required this.value, required this.items,
+    required this.onChanged, this.icon,
+  });
+  final String label;
+  final T value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?>? onChanged;
+  final IconData? icon;
+  @override
+  Widget build(BuildContext context) => InputDecorator(
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+          prefixIcon: icon == null ? null : Icon(icon),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<T>(value: value, isExpanded: true, items: items, onChanged: onChanged),
+        ),
+      );
+}
+
+class ContactCard extends StatelessWidget {
+  const ContactCard({super.key, required this.contact, required this.onTap});
+  final TrustedContact contact;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    return Card(
+      color: trustedCard(context),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(children: [
+            CircleAvatar(
+              radius: 24,
+              backgroundColor: kViolet.withValues(alpha: 0.22),
+              child: Text(initialsOf(contact.name), style: const TextStyle(color: kViolet, fontWeight: FontWeight.bold)),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(contact.name, style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 2),
+                Text('${contact.relationship}  \u00b7  ${contact.phoneMasked}', style: tt.bodySmall),
+                const SizedBox(height: 8),
+                Wrap(spacing: 6, runSpacing: 6, children: [
+                  VerificationChip(contact.status),
+                  StatusPill(
+                    contact.receiveSos ? Icons.notifications_active_rounded : Icons.notifications_off_outlined,
+                    contact.receiveSos ? 'SOS on' : 'SOS off',
+                    contact.receiveSos ? kViolet : Colors.grey,
+                  ),
+                ]),
+              ]),
+            ),
+            const SizedBox(width: 8),
+            PriorityBadge(contact.priority),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class TrustedEmptyState extends StatelessWidget {
+  const TrustedEmptyState({super.key, required this.onAdd});
+  final VoidCallback onAdd;
+  @override
+  Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            width: 112,
+            height: 112,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(colors: [kViolet.withValues(alpha: 0.35), kIndigo.withValues(alpha: 0.35)]),
+            ),
+            child: const Icon(Icons.contact_emergency_rounded, size: 56, color: kViolet),
+          ),
+          const SizedBox(height: 20),
+          Text('No trusted contacts yet', style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Text('People who can receive your emergency alerts.', textAlign: TextAlign.center, style: tt.bodyMedium),
+          const SizedBox(height: 4),
+          Text('Add someone you trust, then verify their phone number.', textAlign: TextAlign.center, style: tt.bodySmall),
+          const SizedBox(height: 24),
+          FilledButton.icon(onPressed: onAdd, icon: const Icon(Icons.person_add_alt_1_rounded), label: const Text('Add Your First Contact')),
+        ]),
+      ),
+    );
+  }
+}
+
+class TrustedErrorState extends StatelessWidget {
+  const TrustedErrorState({super.key, required this.message, required this.onRetry});
+  final String message;
+  final VoidCallback onRetry;
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.cloud_off_rounded, size: 48, color: Theme.of(context).colorScheme.error),
+            const SizedBox(height: 12),
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh), label: const Text('Try again')),
+          ]),
+        ),
+      );
+}
+
+Future<bool> confirmDeleteContact(BuildContext context, String name) async {
+  final r = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('Delete $name?'),
+      content: const Text('They will no longer receive your SOS alerts. This cannot be undone.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  return r == true;
+}
+
+class VerificationSuccess extends StatelessWidget {
+  const VerificationSuccess({super.key, required this.name, required this.onDone});
+  final String name;
+  final VoidCallback onDone;
+  @override
+  Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      const Icon(Icons.verified_rounded, size: 72, color: Color(0xFF2E9E6B)),
+      const SizedBox(height: 16),
+      Text('$name is verified', style: tt.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      Text('They can now receive your SOS alerts if SOS alerts are switched on for them.', textAlign: TextAlign.center, style: tt.bodyMedium),
+      const SizedBox(height: 24),
+      FilledButton(onPressed: onDone, child: const Text('Done')),
+    ]);
+  }
+}
+
+class SetupRequiredCard extends StatelessWidget {
+  const SetupRequiredCard({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    return Card(
+      color: trustedCard(context),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Icon(Icons.settings_suggest_rounded, size: 40, color: Color(0xFFE0A100)),
+          const SizedBox(height: 12),
+          Text('Phone verification is not set up', style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text('The server has no SMS verification provider configured, so this number cannot be verified yet. '
+              'Nothing has been marked as verified.'),
+          const SizedBox(height: 12),
+          Text('Server setup (server/.env): FAMSAFE_TWILIO_ACCOUNT_SID, FAMSAFE_TWILIO_AUTH_TOKEN, FAMSAFE_TWILIO_VERIFY_SERVICE_SID. '
+              'Then restart the server.', style: tt.bodySmall),
+        ]),
+      ),
+    );
+  }
+}
+
+String formatDate(DateTime d) => DateFormat('d MMM yyyy').format(d.toLocal());
+
+===== mobile\lib\screens\profile\profile_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../providers/auth_provider.dart';
+import '../../services/api_service.dart';
+import '../trusted/trusted_contacts_screen.dart';
+
+class ProfileScreen extends StatefulWidget {
+  const ProfileScreen({super.key});
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  bool _sharing = false;
+  bool _loadingSharing = true;
+
+@override
+  void initState() { super.initState(); _loadSharing(); }
+
+Future<void> _loadSharing() async {
+    try {
+      final res = await ApiService.instance.get('/api/locations/sharing');
+      setState(() => _sharing = res['share']?['sharingEnabled'] ?? false);
+    } catch (_) {} finally { setState(() => _loadingSharing = false); }
+  }
+
+Future<void> _toggleSharing(bool value) async {
+    final fam = await ApiService.instance.get('/api/families/mine');
+    await ApiService.instance.patch('/api/locations/sharing',
+        data: {'familyId': fam['family']?['_id'], 'sharingEnabled': value});
+    setState(() => _sharing = value);
+  }
+
+Future<void> _checkIn(String status) async {
+    final fam = await ApiService.instance.get('/api/families/mine');
+    await ApiService.instance.post('/api/notifications/${fam['family']['_id']}/check-in',
+        data: {'status': status});
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Status shared with family âœ”')));
+    }
+  }
+
+@override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+    final user = auth.user;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Profile')),
+      body: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          CircleAvatar(radius: 40, child: Text(user?.name.substring(0, 1).toUpperCase() ?? '?')),
+          const SizedBox(height: 12),
+          Text(user?.name ?? '', style: Theme.of(context).textTheme.titleLarge),
+          Text(user?.email ?? '', style: const TextStyle(color: Colors.grey)),
+          const SizedBox(height: 24),
+          const Text('Quick check-in', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8, runSpacing: 8,
+            children: [
+              ActionChip(avatar: const Icon(Icons.check_circle, color: Colors.green),
+                  label: const Text('I am safe'), onPressed: () => _checkIn('safe')),
+              ActionChip(avatar: const Icon(Icons.flag, color: Colors.blue),
+                  label: const Text('Reached'), onPressed: () => _checkIn('reached')),
+              ActionChip(avatar: const Icon(Icons.directions_car, color: Colors.orange),
+                  label: const Text('Travelling'), onPressed: () => _checkIn('travelling')),
+              ActionChip(avatar: const Icon(Icons.help, color: Colors.red),
+                  label: const Text('I need help'), onPressed: () => _checkIn('need_help')),
+            ],
+          ),
+          const SizedBox(height: 24),
+          Card(
+            child: SwitchListTile(
+              title: const Text('Share my live location'),
+              subtitle: const Text('Only members you authorize can see it.'),
+              value: _loadingSharing ? false : _sharing,
+              onChanged: _loadingSharing ? null : _toggleSharing,
+            ),
+          ),
+          const SizedBox(height: 24),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.pushNamed(context, '/sos'),
+            icon: const Icon(Icons.sos, color: Colors.red),
+            label: const Text('Emergency SOS', style: TextStyle(color: Colors.red))),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TrustedContactsScreen())),
+            icon: const Icon(Icons.contact_emergency_rounded),
+            label: const Text('Trusted Contacts')),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => auth.logout(),
+            icon: const Icon(Icons.logout),
+            label: const Text('Sign out')),
+        ],
+      ),
+    );
+  }
+}
+
+
+===== .gitignore =====
+# secrets
+.env
+.env.*
+!.env.example
+*.key
+*.jks
+*.keystore
+key.properties
+google-services.json
+
+# server
+node_modules/
+coverage/
+npm-debug.log*
+
+# flutter / android
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins*
+mobile/.pub-cache/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/debug/
+mobile/android/app/profile/
+mobile/android/app/release/
+
+# editor, OS and local leftovers
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+*.bak
+*.bak-phase2
+inspect.txt
+*.bak-phase3
+*.bak-sos
+server/.env
+
+
+===== models dir exact names =====
+CheckIn.js
+EmergencyAlert.js
+Family.js
+Family.js.bak-phase2
+Invitation.js
+Journey.js
+LocationShare.js
+LocationUpdate.js
+Notification.js
+NotificationRecord.js
+SafePlace.js
+TrustedAlert.js
+TrustedContact.js
+TrustedSettings.js
+user.js
