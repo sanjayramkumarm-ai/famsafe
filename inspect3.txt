@@ -1,0 +1,768 @@
+﻿
+
+===== server\src\config\env.js =====
+require('dotenv').config();
+
+const required = ['FAMSAFE_JWT_SECRET', 'FAMSAFE_JWT_REFRESH_SECRET'];
+for (const key of required) {
+  if (!process.env[key]) {
+    console.error(`Missing env var: ${key}. Copy .env.example to .env and fill it in.`);
+    process.exit(1);
+  }
+}
+
+module.exports = {
+  MONGO_URI: process.env.FAMSAFE_MONGO_URI || 'mongodb://127.0.0.1:27017/famsafe',
+  JWT_SECRET: process.env.FAMSAFE_JWT_SECRET,
+  JWT_REFRESH_SECRET: process.env.FAMSAFE_JWT_REFRESH_SECRET,
+  PORT: parseInt(process.env.PORT || '4000', 10),
+  CLIENT_ORIGIN: process.env.CLIENT_ORIGIN || '*',
+  MAX_MEMBERS: 7,
+  ACCESS_TOKEN_TTL: '15m',
+  REFRESH_TOKEN_TTL_SECONDS: 60 * 60 * 24 * 7, // 7 days
+  LOCATION_TTL_HOURS: 24, // LocationUpdate auto-delete after 24h
+};
+
+
+===== server\src\models\EmergencyAlert.js =====
+const mongoose = require('mongoose');
+
+const emergencyAlertSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    familyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Family', required: true },
+    latitude: { type: Number, default: null },
+    longitude: { type: Number, default: null },
+    accuracy: { type: Number, default: null },
+    status: { type: String, enum: ['active', 'acknowledged', 'resolved', 'cancelled'], default: 'active' },
+    acknowledgedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    acknowledgedAt: { type: Date, default: null },
+    resolvedAt: { type: Date, default: null },
+    deliveryReceipts: [{
+      recipientId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      deliveredAt: Date, // null until push service confirms
+      acknowledgedAt: Date,
+    }],
+  },
+  { timestamps: true }
+);
+
+emergencyAlertSchema.index({ familyId: 1, createdAt: -1 });
+
+module.exports = mongoose.model('EmergencyAlert', emergencyAlertSchema);
+
+
+===== server\src\models\Notification.js =====
+const mongoose = require('mongoose');
+
+const notificationSchema = new mongoose.Schema(
+  {
+    recipientId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    type: {
+      type: String,
+      enum: ['sos', 'sos_ack', 'journey_started', 'journey_completed', 'missed_checkin',
+             'place_arrival', 'place_departure', 'invitation', 'sharing_change', 'checkin'],
+      required: true,
+    },
+    title: { type: String, required: true },
+    message: { type: String, required: true }, // no exact coordinates in text
+    relatedEntityId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    readAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+
+notificationSchema.index({ recipientId: 1, createdAt: -1 });
+
+module.exports = mongoose.model('Notification', notificationSchema);
+
+
+===== server\src\routes\emergency.routes.js =====
+const router = require('express').Router();
+const EmergencyAlert = require('../models/EmergencyAlert');
+const LocationUpdate = require('../models/LocationUpdate');
+const { auth, loadUser, requireFamily } = require('../middleware/auth');
+const { asyncH } = require('../utils/asyncHandler');
+const { io } = require('../sockets');
+const { createNotifications } = require('../services/notification.service');
+
+router.use(auth, loadUser);
+
+router.post('/', requireFamily('familyId'), asyncH(async (req, res) => {
+  const latest = await LocationUpdate.findOne({ userId: req.user._id }).sort({ recordedAt: -1 });
+  const alert = await EmergencyAlert.create({
+    userId: req.user._id, familyId: req.family._id,
+    latitude: req.body?.latitude ?? latest?.latitude ?? null,
+    longitude: req.body?.longitude ?? latest?.longitude ?? null,
+    accuracy: req.body?.accuracy ?? latest?.accuracy ?? null,
+    deliveryReceipts: req.family.memberIds
+      .filter((m) => !m.equals(req.user._id))
+      .map((m) => ({ recipientId: m, deliveredAt: null, acknowledgedAt: null })),
+  });
+  io().to(`family:${req.family._id}`).emit('emergency:created', {
+    alertId: String(alert._id), userId: String(req.user._id), name: req.user.name, hasLocation: alert.latitude != null,
+  });
+  const n = await createNotifications(
+    req.family.memberIds.filter((m) => !m.equals(req.user._id)),
+    'sos', 'Emergency alert', `${req.user.name} triggered an SOS. Open FamSafe to see details.`, alert._id
+  );
+  // deliveryReceipts marked only when push provider confirms; here notifications are in-app
+  res.status(201).json({ alert, notifiedCount: n.length, note: 'In-app delivery only. Configure FCM to enable push delivery.' });
+}));
+
+router.get('/:alertId', requireFamily('familyId'), asyncH(async (req, res) => {
+  const alert = await EmergencyAlert.findOne({ _id: req.params.alertId, familyId: req.family._id });
+  if (!alert) return res.status(404).json({ error: 'Alert not found' });
+  res.json({ alert });
+}));
+
+router.post('/:alertId/acknowledge', requireFamily('familyId'), asyncH(async (req, res) => {
+  const alert = await EmergencyAlert.findOne({ _id: req.params.alertId, familyId: req.family._id });
+  if (!alert) return res.status(404).json({ error: 'Alert not found' });
+  if (alert.status !== 'active') return res.status(409).json({ error: `Alert already ${alert.status}` });
+  alert.status = 'acknowledged';
+  alert.acknowledgedBy = req.user._id;
+  alert.acknowledgedAt = new Date();
+  alert.deliveryReceipts.forEach((r) => { if (r.recipientId.equals(req.user._id)) r.acknowledgedAt = new Date(); });
+  await alert.save();
+  io().to(`family:${req.family._id}`).emit('emergency:acknowledged', {
+    alertId: String(alert._id), acknowledgedBy: req.user.name,
+  });
+  res.json({ alert });
+}));
+
+router.post('/:alertId/resolve', requireFamily('familyId'), asyncH(async (req, res) => {
+  const alert = await EmergencyAlert.findOne({ _id: req.params.alertId, familyId: req.family._id });
+  if (!alert) return res.status(404).json({ error: 'Alert not found' });
+  alert.status = 'resolved';
+  alert.resolvedAt = new Date();
+  await alert.save();
+  io().to(`family:${req.family._id}`).emit('emergency:acknowledged', { alertId: String(alert._id), resolved: true });
+  res.json({ alert });
+}));
+
+module.exports = router;
+
+
+===== server\src\routes\notification.routes.js =====
+const router = require('express').Router();
+const Notification = require('../models/Notification');
+const CheckIn = require('../models/CheckIn');
+const { auth, loadUser, requireFamily } = require('../middleware/auth');
+const { asyncH } = require('../utils/asyncHandler');
+const { io } = require('../sockets');
+
+router.use(auth, loadUser);
+
+router.get('/', asyncH(async (req, res) => {
+  const notifications = await Notification.find({ recipientId: req.user._id })
+    .sort({ createdAt: -1 }).limit(50);
+  res.json({ notifications });
+}));
+
+router.post('/:id/read', asyncH(async (req, res) => {
+  await Notification.findOneAndUpdate({ _id: req.params.id, recipientId: req.user._id }, { readAt: new Date() });
+  res.json({ ok: true });
+}));
+
+// Check-in status
+router.post('/:familyId/check-in', requireFamily('familyId'), asyncH(async (req, res) => {
+  const { status, message } = req.body || {};
+  if (!['safe', 'reached', 'travelling', 'need_help'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid status' });
+  }
+  const checkIn = await CheckIn.create({ userId: req.user._id, familyId: req.family._id, status, message: message || '' });
+  io().to(`family:${req.family._id}`).emit('member:checkin', {
+    userId: String(req.user._id), name: req.user.name, status, message: checkIn.message,
+  });
+  res.status(201).json({ checkIn });
+}));
+
+router.get('/:familyId/check-ins', requireFamily('familyId'), asyncH(async (req, res) => {
+  const checkIns = await CheckIn.find({ familyId: req.family._id }).sort({ createdAt: -1 }).limit(50);
+  res.json({ checkIns });
+}));
+
+module.exports = router;
+
+
+===== server\src\services\notification.service.js =====
+const Notification = require('../models/Notification');
+const User = require('../models/User');
+
+// Creates in-app notification rows. Push delivery (FCM) is a separate, explicitly
+// configured integration â€” do NOT mark "delivered" until the provider confirms.
+async function createNotifications(recipientIds, type, title, message, relatedEntityId = null) {
+  if (!recipientIds.length) return [];
+  return Notification.insertMany(
+    recipientIds.map((recipientId) => ({ recipientId, type, title, message, relatedEntityId }))
+  );
+}
+
+async function sendPush(userIds, title, body) {
+  // UNCONFIGURED INTEGRATION â€” requires FAMSAFE_FCM_SERVER_KEY + device tokens.
+  // Integrate firebase-admin here; only then update deliveryReceipts.deliveredAt.
+  console.warn('[FCM] Push not configured â€” in-app notifications only.');
+  return { sent: 0, configured: false };
+}
+
+module.exports = { createNotifications, sendPush };
+
+
+===== server\src\routes\notification.service.js =====
+const Notification = require('../models/Notification');
+const User = require('../models/User');
+
+// Creates in-app notification rows. Push delivery (FCM) is a separate, explicitly
+// configured integration â€” do NOT mark "delivered" until the provider confirms.
+async function createNotifications(recipientIds, type, title, message, relatedEntityId = null) {
+  if (!recipientIds.length) return [];
+  return Notification.insertMany(
+    recipientIds.map((recipientId) => ({ recipientId, type, title, message, relatedEntityId }))
+  );
+}
+
+async function sendPush(userIds, title, body) {
+  // UNCONFIGURED INTEGRATION â€” requires FAMSAFE_FCM_SERVER_KEY + device tokens.
+  // Integrate firebase-admin here; only then update deliveryReceipts.deliveredAt.
+  console.warn('[FCM] Push not configured â€” in-app notifications only.');
+  return { sent: 0, configured: false };
+}
+
+module.exports = { createNotifications, sendPush };
+
+
+===== server\src\routes\auth.routes.js =====
+const router = require('express').Router();
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const rateLimit = require('express-rate-limit');
+const { JWT_SECRET, JWT_REFRESH_SECRET, ACCESS_TOKEN_TTL, REFRESH_TOKEN_TTL_SECONDS } = require('../config/env');
+const User = require('../models/User');
+const { auth, loadUser } = require('../middleware/auth');
+const { asyncH } = require('../utils/asyncHandler');
+
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, message: { error: 'Too many attempts, try later' } });
+const passwordOk = (p) => typeof p === 'string' && p.length >= 8;
+
+function signAccess(userId) {
+  return jwt.sign({ sub: String(userId) }, JWT_SECRET, { expiresIn: ACCESS_TOKEN_TTL, issuer: 'famsafe' });
+}
+function signRefresh(userId) {
+  return jwt.sign({ sub: String(userId), typ: 'refresh' }, JWT_REFRESH_SECRET,
+    { expiresIn: REFRESH_TOKEN_TTL_SECONDS, issuer: 'famsafe' });
+}
+
+router.post('/register', authLimiter, asyncH(async (req, res) => {
+  const { name, email, password, phoneNumber } = req.body || {};
+  if (!name || !email || !passwordOk(password)) {
+    return res.status(400).json({ error: 'Name, valid email, and password of 8+ characters required' });
+  }
+  if (await User.findOne({ email: email.toLowerCase() })) {
+    return res.status(409).json({ error: 'Email already registered' });
+  }
+  const user = new User({ name, email, phoneNumber: phoneNumber || '' });
+  await user.setPassword(password);
+  await user.save();
+  const accessToken = signAccess(user._id);
+  const refreshToken = signRefresh(user._id);
+  await user.setRefreshToken(refreshToken);
+  await user.save();
+  res.status(201).json({ user: user.toPublic(), accessToken, refreshToken });
+}));
+
+router.post('/login', authLimiter, asyncH(async (req, res) => {
+  const { email, password } = req.body || {};
+  const user = await User.findOne({ email: (email || '').toLowerCase() });
+  if (!user || user.accountStatus !== 'active' || !(await user.checkPassword(password || ''))) {
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+  const accessToken = signAccess(user._id);
+  const refreshToken = signRefresh(user._id);
+  await user.setRefreshToken(refreshToken);
+  await user.save();
+  res.json({ user: user.toPublic(), accessToken, refreshToken });
+}));
+
+router.post('/refresh', asyncH(async (req, res) => {
+  const { refreshToken } = req.body || {};
+  if (!refreshToken) return res.status(401).json({ error: 'Refresh token required' });
+  let payload;
+  try { payload = jwt.verify(refreshToken, JWT_REFRESH_SECRET); }
+  catch { return res.status(401).json({ error: 'Invalid refresh token' }); }
+  const user = await User.findById(payload.sub);
+  if (!user || !(await user.checkRefreshToken(refreshToken))) {
+    return res.status(401).json({ error: 'Refresh token revoked' });
+  }
+  res.json({ accessToken: signAccess(user._id) });
+}));
+
+router.post('/logout', auth, loadUser, asyncH(async (req, res) => {
+  req.user.refreshTokenHash = null;
+  req.user.fcmToken = '';
+  await req.user.save();
+  res.json({ ok: true });
+}));
+
+// Account deletion (privacy requirement)
+router.delete('/account', auth, loadUser, asyncH(async (req, res) => {
+  const { password } = req.body || {};
+  if (!(await req.user.checkPassword(password || ''))) {
+    return res.status(403).json({ error: 'Password confirmation required' });
+  }
+  req.user.accountStatus = 'deleted';
+  req.user.refreshTokenHash = null;
+  await req.user.save();
+  res.json({ ok: true });
+}));
+
+router.patch('/fcm-token', auth, loadUser, asyncH(async (req, res) => {
+  req.user.fcmToken = String(req.body?.fcmToken || '').slice(0, 300);
+  await req.user.save();
+  res.json({ ok: true });
+}));
+
+module.exports = router;
+
+
+===== mobile\lib\app.dart =====
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'screens/auth/login_screen.dart';
+import 'screens/auth/register_screen.dart';
+import 'screens/main_shell.dart';
+import 'providers/auth_provider.dart';
+
+class FamSafeApp extends StatelessWidget {
+  const FamSafeApp({super.key});
+
+  ThemeData _theme(Brightness brightness) {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF1A237E),
+      brightness: brightness,
+    );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: brightness == Brightness.dark
+          ? scheme.copyWith(secondary: const Color(0xFF26A69A))
+          : scheme.copyWith(secondary: const Color(0xFF00897B)),
+      cardTheme: CardThemeData(
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 24),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<AuthProvider>(
+      child: const LoginScreen(),
+      builder: (context, auth, splash) => MaterialApp(
+        title: 'FamSafe',
+        theme: _theme(Brightness.light),
+        darkTheme: _theme(Brightness.dark),
+        home: auth.isBootstrapping
+            ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+            : auth.user == null
+                ? splash
+                : const MainShell(),
+        routes: {
+          '/login': (_) => const LoginScreen(),
+          '/register': (_) => const RegisterScreen(),
+        },
+      ),
+    );
+  }
+}
+
+===== mobile\lib\screens\main_shell.dart =====
+import 'package:flutter/material.dart';
+import 'map/map_dashboard_screen.dart';
+import 'family/family_screen.dart';
+import 'journey/journey_screen.dart';
+import 'alerts/alerts_screen.dart';
+import 'profile/profile_screen.dart';
+
+class MainShell extends StatefulWidget {
+  const MainShell({super.key});
+  @override
+  State<MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends State<MainShell> {
+  int _index = 0;
+
+final _tabs = const [
+    MapDashboardScreen(),
+    FamilyScreen(),
+    JourneyScreen(),
+    AlertsScreen(),
+    ProfileScreen(),
+  ];
+
+@override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: _tabs[_index],
+      floatingActionButton: _index == 0
+          ? FloatingActionButton.extended(
+              onPressed: () => Navigator.pushNamed(context, '/sos'),
+              icon: const Icon(Icons.sos),
+              label: const Text('SOS'),
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            )
+          : null,
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (i) => setState(() => _index = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.map), label: 'Map'),
+          NavigationDestination(icon: Icon(Icons.people), label: 'Family'),
+          NavigationDestination(icon: Icon(Icons.route), label: 'Journey'),
+          NavigationDestination(icon: Icon(Icons.notifications), label: 'Alerts'),
+          NavigationDestination(icon: Icon(Icons.person), label: 'Profile'),
+        ],
+      ),
+    );
+  }
+}
+
+
+===== mobile\lib\screens\sos\sos_screen.dart =====
+import 'dart:async';
+import 'package:flutter/material.dart';
+import '../../services/api_service.dart';
+import '../../services/location_service.dart';
+
+class SosScreen extends StatefulWidget {
+  const SosScreen({super.key});
+  @override
+  State<SosScreen> createState() => _SosScreenState();
+}
+
+class _SosScreenState extends State<SosScreen> {
+  double _holdProgress = 0;
+  Timer? _timer;
+  String? _status;
+  String? _alertId;
+  bool _sending = false;
+
+void _startHold() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(milliseconds: 50), (t) {
+      setState(() => _holdProgress += 0.02);
+      if (_holdProgress >= 1) { t.cancel(); _trigger(); }
+    });
+  }
+
+void _cancelHold() {
+    _timer?.cancel();
+    setState(() => _holdProgress = 0);
+  }
+
+Future<void> _trigger() async {
+    if (_sending) return;
+    setState(() { _sending = true; _status = 'Getting your locationâ€¦'; });
+    double? lat, lng; double? acc;
+    try {
+      final pos = await LocationService().getCurrentLocation();
+      lat = pos.latitude; lng = pos.longitude; acc = pos.accuracy;
+    } catch (_) {
+      _status = 'Location unavailable â€” alert will use your last shared location.';
+    }
+    try {
+      final fam = await ApiService.instance.get('/api/families/mine');
+      final familyId = fam['family']?['_id'];
+      if (familyId == null) { _fail('You must be in a family first.'); return; }
+      final res = await ApiService.instance.post('/api/emergencies',
+          data: {'latitude': lat, 'longitude': lng, 'accuracy': acc});
+      // Backend tells us honestly what was delivered â€” never assume success
+      setState(() {
+        _alertId = res['alert']?['_id'];
+        _status = res['pushConfigured'] == true
+            ? 'Emergency alert sent to ${res['notifiedCount']} members.'
+            : 'Alert created in-app for ${res['notifiedCount']} members. '
+              'Push delivery not configured â€” recipients see it in the Alerts tab.';
+      });
+    } on ApiException catch (e) { _fail(e.message); }
+    finally { setState(() => _sending = false); }
+  }
+
+void _fail(String msg) => setState(() => _status = msg);
+
+Future<void> _cancelAlert() async {
+    final ok = await showDialog<bool>(context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Cancel this alert?'),
+          content: const Text('This will mark the emergency as cancelled. '
+              'Only do this if it was triggered by mistake.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Cancel alert')),
+          ]));
+    if (ok != true || _alertId == null) return;
+    try {
+      await ApiService.instance.post('/api/emergencies/$_alertId/resolve');
+      setState(() { _status = 'Alert cancelled.'; _alertId = null; });
+    } on ApiException catch (e) { _fail(e.message); }
+  }
+
+@override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Emergency SOS')),
+      body: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            GestureDetector(
+              onLongPressStart: (_) => _startHold(),
+              onLongPressEnd: (_) => _cancelHold(),
+              child: Container(
+                width: 200, height: 200,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.red.withValues(alpha: 0.9),
+                  boxShadow: [BoxShadow(
+                    color: Colors.red.withValues(alpha: 0.4), blurRadius: 30, spreadRadius: 5)]),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CircularProgressIndicator(value: _holdProgress.clamp(0, 1),
+                      color: Colors.white, strokeWidth: 6),
+                    Column(mainAxisAlignment: MainAxisAlignment.center, children: const [
+                      Icon(Icons.sos, color: Colors.white, size: 56),
+                      Text('HOLD TO SEND SOS',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                      Text('3 seconds', style: TextStyle(color: Colors.white70)),
+                    ]),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            if (_sending) const CircularProgressIndicator()
+            else if (_status != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 32),
+                child: Column(children: [
+                  Text(_status!, textAlign: TextAlign.center),
+                  if (_alertId != null)
+                    TextButton(onPressed: _cancelAlert,
+                        child: const Text('Was this an accident? Cancel the alert')),
+                ])),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+===== mobile\lib\screens\profile\profile_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../providers/auth_provider.dart';
+import '../../services/api_service.dart';
+
+class ProfileScreen extends StatefulWidget {
+  const ProfileScreen({super.key});
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  bool _sharing = false;
+  bool _loadingSharing = true;
+
+@override
+  void initState() { super.initState(); _loadSharing(); }
+
+Future<void> _loadSharing() async {
+    try {
+      final res = await ApiService.instance.get('/api/locations/sharing');
+      setState(() => _sharing = res['share']?['sharingEnabled'] ?? false);
+    } catch (_) {} finally { setState(() => _loadingSharing = false); }
+  }
+
+Future<void> _toggleSharing(bool value) async {
+    final fam = await ApiService.instance.get('/api/families/mine');
+    await ApiService.instance.patch('/api/locations/sharing',
+        data: {'familyId': fam['family']?['_id'], 'sharingEnabled': value});
+    setState(() => _sharing = value);
+  }
+
+Future<void> _checkIn(String status) async {
+    final fam = await ApiService.instance.get('/api/families/mine');
+    await ApiService.instance.post('/api/notifications/${fam['family']['_id']}/check-in',
+        data: {'status': status});
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Status shared with family âœ”')));
+    }
+  }
+
+@override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+    final user = auth.user;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Profile')),
+      body: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          CircleAvatar(radius: 40, child: Text(user?.name.substring(0, 1).toUpperCase() ?? '?')),
+          const SizedBox(height: 12),
+          Text(user?.name ?? '', style: Theme.of(context).textTheme.titleLarge),
+          Text(user?.email ?? '', style: const TextStyle(color: Colors.grey)),
+          const SizedBox(height: 24),
+          const Text('Quick check-in', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8, runSpacing: 8,
+            children: [
+              ActionChip(avatar: const Icon(Icons.check_circle, color: Colors.green),
+                  label: const Text('I am safe'), onPressed: () => _checkIn('safe')),
+              ActionChip(avatar: const Icon(Icons.flag, color: Colors.blue),
+                  label: const Text('Reached'), onPressed: () => _checkIn('reached')),
+              ActionChip(avatar: const Icon(Icons.directions_car, color: Colors.orange),
+                  label: const Text('Travelling'), onPressed: () => _checkIn('travelling')),
+              ActionChip(avatar: const Icon(Icons.help, color: Colors.red),
+                  label: const Text('I need help'), onPressed: () => _checkIn('need_help')),
+            ],
+          ),
+          const SizedBox(height: 24),
+          Card(
+            child: SwitchListTile(
+              title: const Text('Share my live location'),
+              subtitle: const Text('Only members you authorize can see it.'),
+              value: _loadingSharing ? false : _sharing,
+              onChanged: _loadingSharing ? null : _toggleSharing,
+            ),
+          ),
+          const SizedBox(height: 24),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.pushNamed(context, '/sos'),
+            icon: const Icon(Icons.sos, color: Colors.red),
+            label: const Text('Emergency SOS', style: TextStyle(color: Colors.red))),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => auth.logout(),
+            icon: const Icon(Icons.logout),
+            label: const Text('Sign out')),
+        ],
+      ),
+    );
+  }
+}
+
+
+===== mobile\lib\core\config.dart =====
+import 'package:flutter/foundation.dart' show kIsWeb;
+
+class AppConfig {
+  // Chrome uses localhost; a phone uses your PC's Wi-Fi IPv4.
+  static const String apiBaseUrl =
+      kIsWeb ? 'http://localhost:4000' : 'http://192.168.1.7:4000';
+}
+
+===== mobile\lib\providers\auth_provider.dart =====
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../services/api_service.dart';
+
+class User {
+  final String id, name, email;
+  User({required this.id, required this.name, required this.email});
+  factory User.fromJson(Map<String, dynamic> j) => User(
+        id: (j['id'] ?? j['_id']).toString(),
+        name: j['name'].toString(),
+        email: j['email'].toString(),
+      );
+}
+
+class AuthProvider extends ChangeNotifier {
+  final _storage = const FlutterSecureStorage();
+  User? user;
+  bool isBootstrapping = true;
+
+  Future<void> bootstrap() async {
+    final token = await _storage.read(key: 'accessToken');
+    if (token != null) {
+      try {
+        user = await _loadProfile();
+      } catch (_) {
+        await logout();
+      }
+    }
+    isBootstrapping = false;
+    notifyListeners();
+  }
+
+  Future<User> _loadProfile() async {
+    final res = await ApiService.instance.get('/api/auth/me');
+    return User.fromJson(Map<String, dynamic>.from(res['user']));
+  }
+
+  Future<String?> register(String name, String email, String password) async {
+    try {
+      final res = await ApiService.instance.post('/api/auth/register',
+          data: {'name': name, 'email': email, 'password': password});
+      await _saveSession(res);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Something went wrong. Please try again.';
+    }
+  }
+
+  Future<String?> login(String email, String password) async {
+    try {
+      final res = await ApiService.instance.post('/api/auth/login',
+          data: {'email': email, 'password': password});
+      await _saveSession(res);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Something went wrong. Please try again.';
+    }
+  }
+
+  Future<void> _saveSession(Map<String, dynamic> res) async {
+    await _storage.write(key: 'accessToken', value: res['accessToken'] as String);
+    await _storage.write(key: 'refreshToken', value: res['refreshToken'] as String);
+    user = User.fromJson(Map<String, dynamic>.from(res['user']));
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    try {
+      await ApiService.instance.post('/api/auth/logout');
+    } catch (_) {}
+    await _storage.delete(key: 'accessToken');
+    await _storage.delete(key: 'refreshToken');
+    user = null;
+    notifyListeners();
+  }
+}
+
+===== server\.env variable names (values hidden) =====
+PORT
+FAMSAFE_MONGO_URI
+FAMSAFE_JWT_SECRET
+FAMSAFE_JWT_REFRESH_SECRET
+CLIENT_ORIGIN
+CLIENT_ORIGIN
+
+===== server\tests =====
+family.test.js
