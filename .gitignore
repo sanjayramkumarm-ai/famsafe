@@ -33,3 +33,6 @@ Thumbs.db
 *.bak
 *.bak-phase2
 inspect.txt
+*.bak-phase3
+*.bak-sos
+server/.env
