@@ -47,6 +47,11 @@ mount('/api/journeys', './routes/journey.routes');
 mount('/api/emergency', './routes/emergency.routes');
 mount('/api/notifications', './routes/notification.routes');
 mount('/api/places', './routes/place.routes');
+mount('/api/trusted-contacts', './routes/trustedContacts.routes');
+mount('/api/trusted-alerts', './routes/trustedAlert.routes');
+mount('/api/webhooks', './routes/webhook.routes');
+mount('/s', './routes/share.routes');
+mount('/api/emergencies', './routes/emergency.routes'); // alias: the SOS screen calls /api/emergencies
 
 app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((err, req, res, next) => {

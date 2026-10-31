@@ -3,7 +3,7 @@ const Notification = require('../models/Notification');
 const CheckIn = require('../models/CheckIn');
 const { auth, loadUser, requireFamily } = require('../middleware/auth');
 const { asyncH } = require('../utils/asyncHandler');
-const { io } = require('../sockets');
+const io = require('../sockets'); // module exports the io() function itself
 
 router.use(auth, loadUser);
 

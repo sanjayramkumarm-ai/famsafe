@@ -3,7 +3,7 @@ const EmergencyAlert = require('../models/EmergencyAlert');
 const LocationUpdate = require('../models/LocationUpdate');
 const { auth, loadUser, requireFamily } = require('../middleware/auth');
 const { asyncH } = require('../utils/asyncHandler');
-const { io } = require('../sockets');
+const io = require('../sockets'); // module exports the io() function itself
 const { createNotifications } = require('../services/notification.service');
 
 router.use(auth, loadUser);
