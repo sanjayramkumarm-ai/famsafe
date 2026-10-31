@@ -1,24 +1,35 @@
-# secrets
+﻿# secrets
 .env
-*.env
+.env.*
 !.env.example
-
-# node
-node_modules/
-
-# flutter / android
-.dart_tool/
-build/
-.flutter-plugins
-.flutter-plugins-dependencies
-android/local.properties
-android/key.properties
+*.key
 *.jks
 *.keystore
-*.iml
-.idea/
+key.properties
+google-services.json
 
-# os
-Thumbs.db
+# server
+node_modules/
+coverage/
+npm-debug.log*
+
+# flutter / android
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins*
+mobile/.pub-cache/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/debug/
+mobile/android/app/profile/
+mobile/android/app/release/
+
+# editor, OS and local leftovers
+.idea/
+.vscode/
+*.iml
 .DS_Store
+Thumbs.db
 *.bak
+*.bak-phase2
+inspect.txt
