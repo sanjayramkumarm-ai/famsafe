@@ -26,7 +26,7 @@ async function loadUser(req, res, next) {
 }
 
 // NEVER trust a client-supplied familyId — verify membership server-side.
-async function requireFamily(param = 'familyId', mustBeManager = false) {
+function requireFamily(param = 'familyId', mustBeManager = false) {
   return async (req, res, next) => {
     try {
       const family = await Family.findById(req.params[param]);

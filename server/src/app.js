@@ -23,7 +23,7 @@ app.use((req, res, next) => {
 app.use(require('cors')({ origin: true, methods: ['GET','POST','PATCH','PUT','DELETE','OPTIONS'], allowedHeaders: ['Content-Type','Authorization'] }));
 
 app.use(helmet());
-app.use(cors({ origin: CLIENT_ORIGIN }));
+// duplicate cors({ origin: CLIENT_ORIGIN }) removed: the permissive cors() above already handles it
 app.use(express.json({ limit: '1mb' }));
 app.use(morgan('dev'));
 
