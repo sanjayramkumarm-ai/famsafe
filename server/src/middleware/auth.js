@@ -29,7 +29,9 @@ async function loadUser(req, res, next) {
 function requireFamily(param = 'familyId', mustBeManager = false) {
   return async (req, res, next) => {
     try {
-      const family = await Family.findById(req.params[param]);
+      const fid = req.params[param] || req.query[param] || (req.body && req.body[param]);
+      if (!/^[a-f0-9]{24}$/i.test(String(fid || ''))) return res.status(400).json({ error: 'Family id required' });
+      const family = await Family.findById(fid);
       if (!family) return res.status(404).json({ error: 'Family not found' });
       const isMember = family.memberIds.some((id) => id.equals(req.user._id));
       if (!isMember) return res.status(403).json({ error: 'Not a member of this family' });
