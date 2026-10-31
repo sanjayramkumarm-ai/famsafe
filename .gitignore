@@ -36,3 +36,5 @@ inspect.txt
 *.bak-phase3
 *.bak-sos
 server/.env
+*.bak-phase4
+inspect_phase4.txt
