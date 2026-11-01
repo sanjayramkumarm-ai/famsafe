@@ -38,3 +38,10 @@ inspect.txt
 server/.env
 *.bak-phase4
 inspect_phase4.txt
+*.bak-phase5
+inspect_phase5.txt
+*.bak-design
+*.bak-account
+*.bak-photo
+*.bak-*
+inspect*.txt
