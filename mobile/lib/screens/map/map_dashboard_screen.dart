@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../../services/api_service.dart';
 import '../../services/location_service.dart';
@@ -24,19 +26,24 @@ class MapDashboardScreen extends StatefulWidget {
 }
 
 class _MapDashboardScreenState extends State<MapDashboardScreen> {
-  // Inverts brightness and keeps colours: turns normal OSM tiles into a dark map (no API key needed).
   static const List<double> _darkMatrix = <double>[
     0.574, -1.430, -0.144, 0, 255,
     -0.426, -0.430, -0.144, 0, 255,
     -0.426, -1.430, 0.856, 0, 255,
     0, 0, 0, 1, 0,
   ];
+  static const _store = FlutterSecureStorage();
+  static const _autoKey = 'pref_auto_share';
 
   final _map = MapController();
   final _locationService = LocationService();
   StreamSubscription? _posSub;
+  StreamSubscription<ServiceStatus>? _svcSub;
+  Timer? _poll;
   List<FamilyLocation> _family = [];
   bool _sharing = false;
+  bool _autoShare = true; // user's choice; false only if they switched sharing off by hand
+  bool _busy = false;
   String? _familyId;
   bool _loading = true;
   int _layer = 0; // 0 standard, 1 dark, 2 satellite
@@ -48,14 +55,13 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadFamily();
-      _locateMe();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
 
   @override
   void dispose() {
+    _poll?.cancel();
+    _svcSub?.cancel();
     _posSub?.cancel();
     _locationService.stop();
     _map.dispose();
@@ -65,6 +71,33 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
   void _snack(String msg) {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  Future<void> _init() async {
+    try {
+      final raw = await _store.read(key: _autoKey);
+      _autoShare = raw != '0';
+    } catch (_) {}
+    await _loadFamily();
+    _locateMe();
+    // React to the phone's location switch being turned on or off.
+    _svcSub = Geolocator.getServiceStatusStream().listen(_onServiceStatus);
+    // Keep other members fresh without tapping anything.
+    _poll = Timer.periodic(const Duration(seconds: 8), (_) => _refreshLocations());
+    if (_familyId != null && _autoShare) await _applySharing(true, auto: true);
+  }
+
+  Future<void> _onServiceStatus(ServiceStatus s) async {
+    if (_familyId == null) return;
+    if (s == ServiceStatus.disabled) {
+      if (_sharing) {
+        await _applySharing(false, auto: true);
+        _snack('Phone location is off. Live sharing stopped.');
+      }
+    } else if (s == ServiceStatus.enabled) {
+      _locateMe();
+      if (_autoShare) await _applySharing(true, auto: true);
     }
   }
 
@@ -78,7 +111,6 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
     }
   }
 
-  /// Shows the phone's own position. Silent unless [ask] is true.
   Future<void> _locateMe({bool ask = false}) async {
     try {
       if (ask) {
@@ -107,7 +139,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
 
   Future<void> _refreshLocations() async {
     if (_familyId == null) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && _loading) setState(() => _loading = false);
       return;
     }
     try {
@@ -131,8 +163,8 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
         ));
       }
       if (mounted) setState(() { _family = list; _loading = false; });
-    } on ApiException {
-      if (mounted) setState(() => _loading = false);
+    } catch (_) {
+      if (mounted && _loading) setState(() => _loading = false);
     }
   }
 
@@ -158,7 +190,6 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
     _posSub = _locationService.streamLocation().listen((pos) async {
       _setMe(LatLng(pos.latitude, pos.longitude));
       await _sendLocation(pos.latitude, pos.longitude, pos.accuracy);
-      _refreshLocations();
     });
   }
 
@@ -168,19 +199,35 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
     _locationService.stop();
   }
 
-  Future<void> _toggleSharing(bool value) async {
-    if (_familyId == null) return;
-    if (value) {
-      final ok = await _locationService.requestPermission(context);
-      if (!ok) {
-        _snack('Location permission is needed to share your location.');
-        return;
-      }
-    }
+  /// Turns live sharing on or off. [auto] means it was triggered by the phone's
+  /// location switch or app start, so it never shows a permission popup.
+  Future<void> _applySharing(bool value, {bool auto = false}) async {
+    if (_familyId == null || _busy) return;
+    _busy = true;
     try {
-      await ApiService.instance.patch('/api/locations/sharing', data: {
-        'familyId': _familyId, 'sharingEnabled': value,
-      });
+      if (value) {
+        if (!await Geolocator.isLocationServiceEnabled()) {
+          if (!auto) _snack('Turn on location on your phone to share it.');
+          return;
+        }
+        if (auto) {
+          final perm = await Geolocator.checkPermission();
+          if (perm != LocationPermission.always && perm != LocationPermission.whileInUse) return;
+        } else {
+          final ok = await _locationService.requestPermission(context);
+          if (!ok) {
+            _snack('Location permission is needed to share your location.');
+            return;
+          }
+        }
+      }
+      try {
+        await ApiService.instance.patch('/api/locations/sharing', data: {
+          'familyId': _familyId, 'sharingEnabled': value,
+        });
+      } catch (_) {
+        if (value) rethrow; // when stopping, still stop locally even if offline
+      }
       if (value) {
         await _startStreaming();
       } else {
@@ -192,7 +239,18 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
       _snack(e.message);
     } catch (_) {
       _snack('Could not get your location. Check that location is turned on.');
+    } finally {
+      _busy = false;
     }
+  }
+
+  /// Manual switch from the sharing pill. Remembers the choice.
+  Future<void> _toggleSharing(bool value) async {
+    _autoShare = value;
+    try {
+      await _store.write(key: _autoKey, value: value ? '1' : '0');
+    } catch (_) {}
+    await _applySharing(value);
   }
 
   void _fitAll() {
@@ -238,7 +296,6 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
     );
   }
 
-  // ---- design helpers (UI only) ----
   List<MapMember> _members() => [
         if (_me != null && _sharing)
           const MapMember(name: 'You', online: true, status: 'Sharing live'),
@@ -314,7 +371,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
   Widget _meDot() => Container(
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: Colors.blue,
+          color: _sharing ? Colors.blue : Colors.grey,
           border: Border.all(color: Colors.white, width: 3),
           boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black54)],
         ),
@@ -404,9 +461,8 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
                                     padding: const EdgeInsets.all(16),
                                     child: Text(
                                       _me != null && _sharing
-                                          ? 'Your location is live. Other members appear here once they turn on sharing.'
-                                          : 'No family members are sharing their location yet. '
-                                              'Tap the sharing pill above to share yours.',
+                                          ? 'Your location is live. Other members appear here once they turn on location.'
+                                          : 'Turn on your phone location to share it with your family.',
                                       textAlign: TextAlign.center,
                                     ),
                                   ),
@@ -455,7 +511,8 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
                 onPressed: () async {
                   await Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const CreateFamilyScreen()));
-                  _loadFamily();
+                  await _loadFamily();
+                  if (_familyId != null && _autoShare) _applySharing(true, auto: true);
                 },
                 child: const Text('Create Family'),
               ),
@@ -463,7 +520,8 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
                 onPressed: () async {
                   await Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const JoinFamilyScreen()));
-                  _loadFamily();
+                  await _loadFamily();
+                  if (_familyId != null && _autoShare) _applySharing(true, auto: true);
                 },
                 child: const Text('Join with invite code'),
               ),
