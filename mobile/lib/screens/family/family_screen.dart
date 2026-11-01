@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../../widgets/family_widgets.dart';
+import '../trusted/trusted_widgets.dart' show trustedCard;
 import 'create_family_screen.dart';
 import 'family_api.dart';
 import 'invite_code_view.dart';
@@ -249,6 +251,17 @@ class _FamilyScreenState extends State<FamilyScreen> {
     }
   }
 
+  String _roleLabel(String r) => r == 'owner' ? 'Owner' : (r == 'admin' ? 'Admin' : 'Member');
+
+  String? _statusOf(Map<String, dynamic> m) {
+    if (m['online'] == true) return 'Online now';
+    if (m['lastSeen'] != null) {
+      final dt = DateTime.tryParse('${m['lastSeen']}');
+      if (dt != null) return 'Last seen ${DateFormat('d MMM, h:mm a').format(dt.toLocal())}';
+    }
+    return null;
+  }
+
   // ---------- UI ----------
   @override
   Widget build(BuildContext context) {
@@ -334,45 +347,39 @@ class _FamilyScreenState extends State<FamilyScreen> {
   }
 
   Widget _familyView() {
-    final tt = Theme.of(context).textTheme;
     final cs = Theme.of(context).colorScheme;
     final me = _members.where((m) => m['isMe'] == true).toList();
     final myConsent = me.isNotEmpty && me.first['shareLocation'] == true;
-    final max = _family!['maxMembers'];
+    final maxMembers = (_family!['maxMembers'] as num?)?.toInt() ?? _members.length;
+    final sharingCount = _members.where((m) => m['shareLocation'] == true).length;
+    final isOwner = _role == 'owner';
+
     return RefreshIndicator(
       onRefresh: () => _load(silent: true),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
         children: [
-          if (_busy) const LinearProgressIndicator(),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: cs.primary.withAlpha(40),
-                    child: Icon(Icons.family_restroom_rounded, color: cs.primary, size: 30),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('${_family!['name']}', style: tt.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 4),
-                        Text('${_members.length}${max != null ? ' of $max' : ''} members · You are ${_roleLabel(_role).toLowerCase()}', style: tt.bodySmall),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          if (_busy) const Padding(padding: EdgeInsets.only(bottom: 8), child: LinearProgressIndicator()),
+          FamilyHeader(
+            name: '${_family!['name']}',
+            memberCount: _members.length,
+            maxMembers: maxMembers,
+            sharingCount: sharingCount,
+            activeCodes: _invitations.length,
+            roleLabel: _roleLabel(_role),
           ),
           const SizedBox(height: 12),
+          Row(children: [
+            if (isOwner)
+              FamilyAction(icon: Icons.person_add_alt_1_rounded, label: 'Invite', onTap: _busy ? null : _newInvitation),
+            FamilyAction(icon: Icons.refresh_rounded, label: 'Refresh', onTap: _busy ? null : () => _load(silent: true)),
+            FamilyAction(icon: Icons.logout_rounded, label: 'Leave', color: cs.error, onTap: _busy ? null : _leave),
+          ]),
+          const SizedBox(height: 8),
           Card(
+            color: trustedCard(context),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             child: SwitchListTile(
               secondary: const Icon(Icons.location_on_outlined),
               title: const Text('Share my location with this family'),
@@ -381,152 +388,136 @@ class _FamilyScreenState extends State<FamilyScreen> {
               onChanged: _busy ? null : (v) => _run(() => FamilyApi.setConsent(_familyId, v)),
             ),
           ),
-          if (_role == 'owner') ...[
-            const SizedBox(height: 12),
-            _invitationsCard(),
+          if (isOwner) ...[
+            const SizedBox(height: 4),
+            _invitationsSection(),
           ],
-          const SizedBox(height: 12),
-          _membersCard(),
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(foregroundColor: cs.error),
-            onPressed: _busy ? null : _leave,
-            icon: const Icon(Icons.logout_rounded),
-            label: const Text('Leave family'),
-          ),
+          _membersSection(),
           const SizedBox(height: 24),
         ],
       ),
     );
   }
 
-  Widget _invitationsCard() {
-    final tt = Theme.of(context).textTheme;
+  Widget _invitationsSection() {
     final fmt = DateFormat('d MMM, h:mm a');
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(child: Text('Invitations', style: tt.titleMedium)),
-                FilledButton.tonalIcon(
-                  onPressed: _busy ? null : _newInvitation,
-                  icon: const Icon(Icons.add_link_rounded),
-                  label: const Text('New code'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            if (_invitations.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text('No active invitations. Create one to invite someone.', style: tt.bodySmall),
-              )
-            else
-              ..._invitations.map((i) {
-                final exp = DateTime.tryParse('${i['expiresAt']}');
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.vpn_key_outlined),
-                  title: Text('Code ending in ${i['codeHint']}'),
-                  subtitle: Text('${exp != null ? 'Expires ${fmt.format(exp.toLocal())} · ' : ''}${i['usedCount']}/${i['maxUses']} used'),
-                  trailing: TextButton(onPressed: _busy ? null : () => _revoke(i), child: const Text('Revoke')),
-                );
-              }),
-            Text('For security, a code can only be copied or shared when you create it.', style: tt.bodySmall),
-          ],
-        ),
+    return FamilySection(
+      title: 'Invitations',
+      trailing: FilledButton.tonalIcon(
+        onPressed: _busy ? null : _newInvitation,
+        icon: const Icon(Icons.add_link_rounded),
+        label: const Text('New code'),
       ),
+      children: [
+        if (_invitations.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Text('No active invitations. Create one to invite someone.'),
+          )
+        else
+          ..._invitations.map((i) {
+            final exp = DateTime.tryParse('${i['expiresAt']}');
+            return InviteCard(
+              codeEnding: '${i['codeHint']}',
+              expires: exp != null ? fmt.format(exp.toLocal()) : 'soon',
+              used: (i['usedCount'] as num?)?.toInt() ?? 0,
+              max: (i['maxUses'] as num?)?.toInt() ?? 0,
+              onRevoke: _busy ? null : () => _revoke(i),
+            );
+          }),
+        const SizedBox(height: 10),
+        const Text('For security, a code can only be copied or shared when you create it.',
+            style: TextStyle(fontSize: 12, color: Colors.grey)),
+      ],
     );
   }
 
-  Widget _membersCard() {
-    final tt = Theme.of(context).textTheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Text('Members', style: tt.titleMedium),
-            ),
-            ..._members.map(_memberTile),
-          ],
-        ),
-      ),
+  Widget _membersSection() {
+    return FamilySection(
+      title: 'Members (${_members.length})',
+      children: [
+        for (var i = 0; i < _members.length; i++) ...[
+          if (i > 0) const Divider(height: 1),
+          _memberRow(_members[i]),
+        ],
+      ],
     );
   }
 
-  String _roleLabel(String r) => r == 'owner' ? 'Owner' : (r == 'admin' ? 'Admin' : 'Member');
-
-  String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
-    if (parts.isEmpty) return '?';
-    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
-    return (parts.first.substring(0, 1) + parts.last.substring(0, 1)).toUpperCase();
-  }
-
-  Widget _memberTile(Map<String, dynamic> m) {
-    final cs = Theme.of(context).colorScheme;
-    final tt = Theme.of(context).textTheme;
+  Widget _memberRow(Map<String, dynamic> m) {
     final name = '${m['name'] ?? 'Member'}';
     final role = '${m['role'] ?? 'member'}';
-    final isMe = m['isMe'] == true;
-    final share = m['shareLocation'] == true;
-    final img = '${m['profileImage'] ?? ''}';
-    final hasImg = img.startsWith('http');
-
-    // Status is shown only when the server provides it.
-    String? status;
-    if (m['online'] == true) {
-      status = 'Online';
-    } else if (m['lastSeen'] != null) {
-      final dt = DateTime.tryParse('${m['lastSeen']}');
-      if (dt != null) status = 'Last seen ${DateFormat('d MMM, h:mm a').format(dt.toLocal())}';
-    }
-
     final menu = _menuFor(m);
-    return ListTile(
-      leading: CircleAvatar(
-        backgroundColor: cs.primary.withAlpha(40),
-        backgroundImage: hasImg ? NetworkImage(img) : null,
-        child: hasImg ? null : Text(_initials(name), style: TextStyle(color: cs.primary, fontWeight: FontWeight.bold)),
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => _showMemberSheet(m),
+      child: FamilyMemberCard(
+        name: name,
+        role: _roleLabel(role),
+        sharing: m['shareLocation'] == true,
+        isYou: m['isMe'] == true,
+        online: m['online'] == true,
+        lastSeen: _statusOf(m),
+        menu: menu.isEmpty
+            ? null
+            : PopupMenuButton<String>(
+                tooltip: 'Manage $name',
+                enabled: !_busy,
+                onSelected: (v) => _memberAction(v, m),
+                itemBuilder: (_) => menu,
+              ),
       ),
-      title: Text(isMe ? '$name (You)' : name),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: Wrap(
-          spacing: 6,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Chip(
-              label: Text(_roleLabel(role)),
-              visualDensity: VisualDensity.compact,
-              backgroundColor: role == 'member' ? null : cs.primary.withAlpha(40),
-            ),
-            Chip(
-              avatar: Icon(share ? Icons.location_on : Icons.location_off_outlined, size: 16),
-              label: Text(share ? 'Sharing location' : 'Not sharing'),
-              visualDensity: VisualDensity.compact,
-            ),
-            if (status != null) Text(status, style: tt.bodySmall),
-          ],
+    );
+  }
+
+  void _showMemberSheet(Map<String, dynamic> m) {
+    final name = '${m['name'] ?? 'Member'}';
+    final role = '${m['role'] ?? 'member'}';
+    final sharing = m['shareLocation'] == true;
+    final status = _statusOf(m);
+    final menu = _menuFor(m);
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(m['isMe'] == true ? '$name (You)' : name, style: Theme.of(ctx).textTheme.titleLarge),
+              const SizedBox(height: 10),
+              Wrap(spacing: 8, runSpacing: 6, children: [
+                RoleBadge(_roleLabel(role)),
+                SharingChip(sharing: sharing),
+              ]),
+              const SizedBox(height: 12),
+              Text(sharing
+                  ? 'This member is sharing their location with the family. See them on the Map tab.'
+                  : 'This member is not sharing their location right now.'),
+              if (status != null) ...[
+                const SizedBox(height: 6),
+                Text(status, style: const TextStyle(color: Colors.grey)),
+              ],
+              if (menu.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                for (final e in menu)
+                  if (e is PopupMenuItem<String>)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(e.value == 'remove' ? Icons.person_remove_outlined : Icons.manage_accounts_outlined),
+                      title: e.child,
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _memberAction(e.value!, m);
+                      },
+                    ),
+              ],
+            ],
+          ),
         ),
       ),
-      trailing: menu.isEmpty
-          ? null
-          : PopupMenuButton<String>(
-              tooltip: 'Manage $name',
-              enabled: !_busy,
-              onSelected: (v) => _memberAction(v, m),
-              itemBuilder: (_) => menu,
-            ),
     );
   }
 }
