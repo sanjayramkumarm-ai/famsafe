@@ -4,7 +4,7 @@ import 'family/family_screen.dart';
 import 'journey/journey_screen.dart';
 import 'alerts/alerts_screen.dart';
 import 'profile/profile_screen.dart';
-import 'sos/sos_controller.dart';
+import 'sos/sos_controller.dart'; import 'journey/journey_controller.dart';
 
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
@@ -27,7 +27,7 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     // Restores an alert that was still active when the app was closed, and resumes location updates.
-    WidgetsBinding.instance.addPostFrameCallback((_) => SosController.instance.restore());
+    WidgetsBinding.instance.addPostFrameCallback((_) { SosController.instance.restore(); JourneyController.instance.restore(); });
   }
 
   @override

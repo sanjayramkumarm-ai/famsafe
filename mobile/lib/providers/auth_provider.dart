@@ -68,6 +68,18 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void applyName(String name) {
+    final u = user;
+    if (u == null) return;
+    user = User(id: u.id, name: name, email: u.email);
+    notifyListeners();
+  }
+
+  Future<void> saveTokens(String access, String refresh) async {
+    await _storage.write(key: 'accessToken', value: access);
+    await _storage.write(key: 'refreshToken', value: refresh);
+  }
+
   Future<void> logout() async {
     try {
       await ApiService.instance.post('/api/auth/logout');
