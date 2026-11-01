@@ -7,6 +7,6 @@ const { PORT } = require('./config/env');
 (async () => {
   await connectDB();
   const server = http.createServer(app);
-  initSockets(server);
+  initSockets(server); require('./services/journeyScheduler').start();
   server.listen(PORT, () => console.log(`FamSafe server running on http://localhost:${PORT}`));
 })();

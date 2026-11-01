@@ -1,5 +1,6 @@
 const express = require('express');
 const NotificationRecord = require('../models/NotificationRecord');
+const JourneyNotification = require('../models/JourneyNotification');
 const sms = require('../services/sms.provider');
 const { cfg } = require('../config/trusted');
 const { asyncH } = require('../utils/asyncHandler');
@@ -20,11 +21,11 @@ router.post('/twilio-sms', express.urlencoded({ extended: false }), asyncH(async
 
   if (st === 'delivered') {
     await NotificationRecord.updateOne({ providerRef: sid }, { $set: { status: 'delivered', errorCode: null } });
+    await JourneyNotification.updateOne({ providerRef: sid }, { $set: { deliveryStatus: 'delivered', errorCode: null } });
   } else if (st === 'failed' || st === 'undelivered') {
-    await NotificationRecord.updateOne(
-      { providerRef: sid, status: { $ne: 'delivered' } },
-      { $set: { status: 'failed', errorCode: String(req.body.ErrorCode || st) } }
-    );
+    const code = String(req.body.ErrorCode || st);
+    await NotificationRecord.updateOne({ providerRef: sid, status: { $ne: 'delivered' } }, { $set: { status: 'failed', errorCode: code } });
+    await JourneyNotification.updateOne({ providerRef: sid, deliveryStatus: { $ne: 'delivered' } }, { $set: { deliveryStatus: 'failed', errorCode: code } });
   }
   res.sendStatus(204);
 }));
