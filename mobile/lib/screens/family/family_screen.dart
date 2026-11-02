@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../widgets/family_widgets.dart';
+import '../../widgets/family_ui.dart';
 import '../trusted/trusted_widgets.dart' show trustedCard;
 import 'create_family_screen.dart';
 import 'family_api.dart';
@@ -348,76 +349,101 @@ class _FamilyScreenState extends State<FamilyScreen> {
 
   Widget _familyView() {
     final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     final me = _members.where((m) => m['isMe'] == true).toList();
     final myConsent = me.isNotEmpty && me.first['shareLocation'] == true;
     final maxMembers = (_family!['maxMembers'] as num?)?.toInt() ?? _members.length;
     final sharingCount = _members.where((m) => m['shareLocation'] == true).length;
     final isOwner = _role == 'owner';
+    final cardColor = trustedCard(context);
 
     return RefreshIndicator(
       onRefresh: () => _load(silent: true),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
           if (_busy) const Padding(padding: EdgeInsets.only(bottom: 8), child: LinearProgressIndicator()),
-          FamilyHeader(
+          FamHeader(
             name: '${_family!['name']}',
-            memberCount: _members.length,
-            maxMembers: maxMembers,
-            sharingCount: sharingCount,
-            activeCodes: _invitations.length,
             roleLabel: _roleLabel(_role),
+            members: _members.length,
+            maxMembers: maxMembers,
+            sharing: sharingCount,
+            codes: _invitations.length,
           ),
           const SizedBox(height: 12),
           Row(children: [
-            if (isOwner)
-              FamilyAction(icon: Icons.person_add_alt_1_rounded, label: 'Invite', onTap: _busy ? null : _newInvitation),
-            FamilyAction(icon: Icons.refresh_rounded, label: 'Refresh', onTap: _busy ? null : () => _load(silent: true)),
-            FamilyAction(icon: Icons.logout_rounded, label: 'Leave', color: cs.error, onTap: _busy ? null : _leave),
+            if (isOwner) FamActionTile(icon: Icons.person_add_alt_1_rounded, label: 'Invite', onTap: _busy ? null : _newInvitation),
+            FamActionTile(icon: Icons.refresh_rounded, label: 'Refresh', onTap: _busy ? null : () => _load(silent: true)),
+            FamActionTile(icon: Icons.logout_rounded, label: 'Leave', color: cs.error, onTap: _busy ? null : _leave),
           ]),
-          const SizedBox(height: 8),
-          Card(
-            color: trustedCard(context),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            child: SwitchListTile(
-              secondary: const Icon(Icons.location_on_outlined),
-              title: const Text('Share my location with this family'),
-              subtitle: const Text('Only you can change this. Members see whether you have allowed it.'),
-              value: myConsent,
-              onChanged: _busy ? null : (v) => _run(() => FamilyApi.setConsent(_familyId, v)),
-            ),
+          const SizedBox(height: 12),
+          FamCard(
+            color: cardColor,
+            padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+            child: Row(children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: (myConsent ? Colors.green : cs.outline).withValues(alpha: 0.16),
+                ),
+                child: Icon(myConsent ? Icons.location_on_rounded : Icons.location_off_rounded,
+                    color: myConsent ? Colors.green : cs.outline),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Share my location', style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                  Text(myConsent ? 'This family can see where you are' : 'Hidden from this family',
+                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                ]),
+              ),
+              Switch(
+                value: myConsent,
+                onChanged: _busy ? null : (v) => _run(() => FamilyApi.setConsent(_familyId, v)),
+              ),
+            ]),
           ),
           if (isOwner) ...[
-            const SizedBox(height: 4),
-            _invitationsSection(),
+            const SizedBox(height: 12),
+            _invitationsSection(cardColor),
           ],
-          _membersSection(),
-          const SizedBox(height: 24),
+          const SizedBox(height: 12),
+          _membersSection(cardColor, maxMembers),
         ],
       ),
     );
   }
 
-  Widget _invitationsSection() {
+  Widget _invitationsSection(Color cardColor) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     final fmt = DateFormat('d MMM, h:mm a');
-    return FamilySection(
-      title: 'Invitations',
-      trailing: FilledButton.tonalIcon(
-        onPressed: _busy ? null : _newInvitation,
-        icon: const Icon(Icons.add_link_rounded),
-        label: const Text('New code'),
-      ),
-      children: [
+    return FamCard(
+      color: cardColor,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text('Invitations', style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold))),
+          FilledButton.tonalIcon(
+            onPressed: _busy ? null : _newInvitation,
+            style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8)),
+            icon: const Icon(Icons.add_link_rounded, size: 18),
+            label: const Text('New code'),
+          ),
+        ]),
         if (_invitations.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Text('No active invitations. Create one to invite someone.'),
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text('No active invitations. Create one to invite someone.',
+                style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
           )
         else
           ..._invitations.map((i) {
             final exp = DateTime.tryParse('${i['expiresAt']}');
-            return InviteCard(
+            return FamInviteTile(
               codeEnding: '${i['codeHint']}',
               expires: exp != null ? fmt.format(exp.toLocal()) : 'soon',
               used: (i['usedCount'] as num?)?.toInt() ?? 0,
@@ -425,22 +451,36 @@ class _FamilyScreenState extends State<FamilyScreen> {
               onRevoke: _busy ? null : () => _revoke(i),
             );
           }),
-        const SizedBox(height: 10),
-        const Text('For security, a code can only be copied or shared when you create it.',
-            style: TextStyle(fontSize: 12, color: Colors.grey)),
-      ],
+        const SizedBox(height: 12),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(Icons.lock_outline_rounded, size: 14, color: cs.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text('For security, a code can only be copied or shared when you create it.',
+                style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+          ),
+        ]),
+      ]),
     );
   }
 
-  Widget _membersSection() {
-    return FamilySection(
-      title: 'Members (${_members.length})',
-      children: [
+  Widget _membersSection(Color cardColor, int maxMembers) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return FamCard(
+      color: cardColor,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text('Members', style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold))),
+          FamPill(label: '${_members.length} of $maxMembers', color: cs.primary),
+        ]),
+        const SizedBox(height: 6),
         for (var i = 0; i < _members.length; i++) ...[
-          if (i > 0) const Divider(height: 1),
+          if (i > 0) Divider(height: 1, color: cs.outlineVariant.withValues(alpha: 0.5)),
           _memberRow(_members[i]),
         ],
-      ],
+      ]),
     );
   }
 
@@ -448,25 +488,23 @@ class _FamilyScreenState extends State<FamilyScreen> {
     final name = '${m['name'] ?? 'Member'}';
     final role = '${m['role'] ?? 'member'}';
     final menu = _menuFor(m);
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
+    return FamMemberTile(
+      name: name,
+      roleLabel: _roleLabel(role),
+      roleKey: role,
+      sharing: m['shareLocation'] == true,
+      isYou: m['isMe'] == true,
+      online: m['online'] == true,
+      status: _statusOf(m),
       onTap: () => _showMemberSheet(m),
-      child: FamilyMemberCard(
-        name: name,
-        role: _roleLabel(role),
-        sharing: m['shareLocation'] == true,
-        isYou: m['isMe'] == true,
-        online: m['online'] == true,
-        lastSeen: _statusOf(m),
-        menu: menu.isEmpty
-            ? null
-            : PopupMenuButton<String>(
-                tooltip: 'Manage $name',
-                enabled: !_busy,
-                onSelected: (v) => _memberAction(v, m),
-                itemBuilder: (_) => menu,
-              ),
-      ),
+      menu: menu.isEmpty
+          ? null
+          : PopupMenuButton<String>(
+              tooltip: 'Manage $name',
+              enabled: !_busy,
+              onSelected: (v) => _memberAction(v, m),
+              itemBuilder: (_) => menu,
+            ),
     );
   }
 
