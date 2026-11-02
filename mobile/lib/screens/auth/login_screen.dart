@@ -73,8 +73,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Center(
-                      child: Image.asset(
-                        'assets/logo/logo.png',
+                      child: Image.asset('assets/logo/logo_white.png', color: cs.onSurface, colorBlendMode: BlendMode.srcIn,
                         height: 150,
                         fit: BoxFit.contain,
                         filterQuality: FilterQuality.high,
