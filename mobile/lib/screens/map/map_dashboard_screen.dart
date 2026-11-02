@@ -6,6 +6,11 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../../services/api_service.dart';
 import '../../services/location_service.dart';
+import '../../services/socket_service.dart';
+import '../../services/member_photos.dart';
+import '../../providers/auth_provider.dart';
+import '../profile/profile_photo.dart';
+import 'package:provider/provider.dart';
 import '../../widgets/map_widgets.dart';
 import '../family/create_family_screen.dart';
 import '../family/join_family_screen.dart';
@@ -25,7 +30,11 @@ class MapDashboardScreen extends StatefulWidget {
   State<MapDashboardScreen> createState() => _MapDashboardScreenState();
 }
 
-class _MapDashboardScreenState extends State<MapDashboardScreen> {
+class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTickerProviderStateMixin {
+  late final AnimationController _ac =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
+  final Map<String, LatLng> _from = {};
+  final Map<String, LatLng> _to = {};
   static const List<double> _darkMatrix = <double>[
     0.574, -1.430, -0.144, 0, 255,
     -0.426, -0.430, -0.144, 0, 255,
@@ -51,16 +60,20 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
   bool _mapReady = false;
   bool _uploadErrShown = false;
   bool _tileErrShown = false;
+  String? _followId;
 
   @override
   void initState() {
     super.initState();
+    _ac.addListener(_followMove);
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    _ac.dispose();
+    _offLive();
     _svcSub?.cancel();
     _posSub?.cancel();
     _locationService.stop();
@@ -76,15 +89,19 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
 
   Future<void> _init() async {
     try {
+      ProfilePhotoStore.instance.ensureLoadedFor(context.read<AuthProvider>().user?.id);
+    } catch (_) {}
+    try {
       final raw = await _store.read(key: _autoKey);
       _autoShare = raw != '0';
     } catch (_) {}
     await _loadFamily();
+    _connectLive();
     _locateMe();
     // React to the phone's location switch being turned on or off.
     _svcSub = Geolocator.getServiceStatusStream().listen(_onServiceStatus);
     // Keep other members fresh without tapping anything.
-    _poll = Timer.periodic(const Duration(seconds: 8), (_) => _refreshLocations());
+    _poll = Timer.periodic(const Duration(seconds: 20), (_) => _refreshLocations());
     if (_familyId != null && _autoShare) await _applySharing(true, auto: true);
   }
 
@@ -138,6 +155,12 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
   }
 
   Future<void> _refreshLocations() async {
+    final fid = _familyId;
+    if (fid != null) {
+      for (final f in _family) {
+        MemberPhotos.instance.ensure(fid, f.userId);
+      }
+    }
     if (_familyId == null) {
       if (mounted && _loading) setState(() => _loading = false);
       return;
@@ -162,7 +185,11 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
           recorded == null || loc['stale'] != false,
         ));
       }
-      if (mounted) setState(() { _family = list; _loading = false; });
+      if (mounted) {
+        _retarget(list);
+        setState(() { _family = list; _loading = false; });
+        _followTick();
+      }
     } catch (_) {
       if (mounted && _loading) setState(() => _loading = false);
     }
@@ -269,6 +296,163 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
     ));
   }
 
+  // ---------- live updates and smooth movement ----------
+  LatLng? _posAt(String id) {
+    final to = _to[id];
+    if (to == null) return null;
+    final from = _from[id] ?? to;
+    final t = Curves.easeInOut.transform(_ac.value);
+    return LatLng(
+      from.latitude + (to.latitude - from.latitude) * t,
+      from.longitude + (to.longitude - from.longitude) * t,
+    );
+  }
+
+  LatLng _posOf(FamilyLocation f) => _posAt(f.userId) ?? f.point;
+
+  void _retarget(List<FamilyLocation> list) {
+    const dist = Distance();
+    final nf = <String, LatLng>{};
+    final nt = <String, LatLng>{};
+    var moving = false;
+    for (final f in list) {
+      final prev = _posAt(f.userId);
+      if (prev == null || dist.as(LengthUnit.Meter, prev, f.point) > 2000) {
+        nf[f.userId] = f.point;
+        nt[f.userId] = f.point;
+      } else {
+        nf[f.userId] = prev;
+        nt[f.userId] = f.point;
+        if (prev != f.point) moving = true;
+      }
+    }
+    _from
+      ..clear()
+      ..addAll(nf);
+    _to
+      ..clear()
+      ..addAll(nt);
+    if (moving) _ac.forward(from: 0);
+  }
+
+  void _followMove() {
+    final id = _followId;
+    if (id == null || !_mapReady) return;
+    final i = _family.indexWhere((f) => f.userId == id);
+    if (i < 0) return;
+    try {
+      _map.move(_posOf(_family[i]), _map.camera.zoom);
+    } catch (_) {}
+  }
+
+  Future<void> _connectLive() async {
+    final id = _familyId;
+    if (id == null) return;
+    final s = SocketService.instance;
+    s.on('family:location', _onLiveLocation);
+    s.on('family:sharing', _onLiveSharing);
+    s.on('family:removed', _onLiveRemoved);
+    s.joinFamily(id);
+    await s.connect();
+  }
+
+  void _offLive() {
+    final s = SocketService.instance;
+    s.off('family:location');
+    s.off('family:sharing');
+    s.off('family:removed');
+  }
+
+  void _onLiveLocation(dynamic d) {
+    if (!mounted || d is! Map) return;
+    final uid = '${d['userId']}';
+    String? me;
+    try {
+      me = context.read<AuthProvider>().user?.id;
+    } catch (_) {}
+    if (uid == me) return;
+    final lat = (d['latitude'] as num?)?.toDouble();
+    final lng = (d['longitude'] as num?)?.toDouble();
+    if (lat == null || lng == null) return;
+    final i = _family.indexWhere((f) => f.userId == uid);
+    if (i < 0) {
+      _refreshLocations();
+      return;
+    }
+    final rec = DateTime.tryParse('${d['recordedAt']}')?.toLocal() ?? DateTime.now();
+    final list = [..._family];
+    list[i] = FamilyLocation(uid, _family[i].name, lat, lng, rec, false);
+    _retarget(list);
+    setState(() => _family = list);
+  }
+
+  void _onLiveSharing(dynamic d) {
+    if (!mounted || d is! Map) return;
+    final uid = '${d['userId']}';
+    if (d['sharing'] == true) {
+      _refreshLocations();
+      return;
+    }
+    final list = _family.where((f) => f.userId != uid).toList();
+    if (list.length == _family.length) return;
+    _retarget(list);
+    setState(() => _family = list);
+    _followTick();
+  }
+
+  void _onLiveRemoved(dynamic d) {
+    _loadFamily().then((_) {
+      if (!mounted || _familyId != null) return;
+      _stopStreaming();
+      SocketService.instance.clearFamilies();
+      setState(() {
+        _sharing = false;
+        _family = [];
+      });
+      _snack('You are no longer in this family. Sharing stopped.');
+    });
+  }
+
+  void _followTick() {
+    final id = _followId;
+    if (id == null || !_mapReady) return;
+    final i = _family.indexWhere((f) => f.userId == id);
+    if (i < 0) {
+      setState(() => _followId = null);
+      _snack('Stopped following: that member is no longer sharing.');
+      return;
+    }
+    try {
+      _map.move(_posOf(_family[i]), _map.camera.zoom);
+    } catch (_) {}
+  }
+
+  Widget _followBanner() {
+    final i = _family.indexWhere((f) => f.userId == _followId);
+    final name = i >= 0 ? _family[i].name : 'member';
+    final stale = i >= 0 && _family[i].stale;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+          child: Row(children: [
+            Icon(stale ? Icons.history : Icons.my_location, size: 18),
+            const SizedBox(width: 8),
+            Expanded(child: Text(stale ? 'Following $name (last known location)' : 'Following $name (live)')),
+            TextButton(
+              onPressed: () {
+                setState(() => _followId = null);
+                _fitAll();
+              },
+              child: const Text('All members'),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   void _zoomBy(double delta) {
     final cam = _map.camera;
     _map.move(cam.center, (cam.zoom + delta).clamp(2.0, 19.0));
@@ -288,8 +472,20 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
             Text(f.name, style: Theme.of(c).textTheme.titleLarge),
             const SizedBox(height: 8),
             Text(f.stale
-                ? 'Last seen at $time. This is not a live location.'
-                : 'Live. Updated at $time.'),
+                ? 'LAST KNOWN LOCATION. Last seen at $time. This is not a live location.'
+                : 'LIVE. Updated at $time.'),
+            const SizedBox(height: 12),
+            FilledButton.tonalIcon(
+              onPressed: () {
+                Navigator.pop(c);
+                setState(() => _followId = f.userId);
+                try {
+                  _map.move(f.point, 16);
+                } catch (_) {}
+              },
+              icon: const Icon(Icons.my_location),
+              label: const Text('Follow member'),
+            ),
           ],
         ),
       ),
@@ -298,9 +494,10 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
 
   List<MapMember> _members() => [
         if (_me != null && _sharing)
-          const MapMember(name: 'You', online: true, status: 'Sharing live'),
+          const MapMember(name: 'You', isMe: true, online: true, status: 'Sharing live'),
         for (final f in _family)
           MapMember(
+            userId: f.userId,
             name: f.name,
             online: !f.stale,
             status: f.stale
@@ -378,21 +575,16 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
       );
 
   Widget _marker(FamilyLocation f) {
-    final scheme = Theme.of(context).colorScheme;
-    final initial = f.name.isEmpty ? '?' : f.name.substring(0, 1).toUpperCase();
     return GestureDetector(
       onTap: () => _showMember(f),
       child: Container(
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: f.stale ? Colors.grey : scheme.secondary,
-          border: Border.all(color: Colors.white, width: 3),
+          color: Colors.white,
+          border: Border.all(color: f.stale ? Colors.grey : Colors.green, width: 3),
           boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black38)],
         ),
-        alignment: Alignment.center,
-        child: Text(initial,
-            style: const TextStyle(
-                color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+        child: ClipOval(child: MemberAvatar(member: MapMember(userId: f.userId, name: f.name), radius: 21)),
       ),
     );
   }
@@ -411,6 +603,9 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
                       mapController: _map,
                       options: MapOptions(
                         backgroundColor: _bg,
+                        onPositionChanged: (pos, hasGesture) {
+                          if (hasGesture && _followId != null) setState(() => _followId = null);
+                        },
                         initialCenter: _me ??
                             (_family.isNotEmpty ? _family.first.point : const LatLng(20.59, 78.96)),
                         initialZoom: _me != null ? 16 : (_family.isNotEmpty ? 14 : 4),
@@ -427,13 +622,15 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
                       ),
                       children: [
                         _tiles(),
-                        MarkerLayer(
+                        AnimatedBuilder(
+                          animation: _ac,
+                          builder: (context, _) => MarkerLayer(
                           markers: [
                             if (_me != null)
                               Marker(point: _me!, width: 26, height: 26, child: _meDot()),
                             for (final f in _family)
-                              Marker(point: f.point, width: 48, height: 48, child: _marker(f)),
-                          ],
+                              Marker(point: _posOf(f), width: 48, height: 48, child: _marker(f)),
+                          ]),
                         ),
                         SimpleAttributionWidget(source: Text(_credit)),
                       ],
@@ -469,6 +666,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
                                 )
                               else
                                 MemberStrip(members: members, onTap: _focusMember),
+                              if (_followId != null) _followBanner(),
                             ],
                           ),
                         ),
@@ -512,6 +710,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
                   await Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const CreateFamilyScreen()));
                   await _loadFamily();
+    _connectLive();
                   if (_familyId != null && _autoShare) _applySharing(true, auto: true);
                 },
                 child: const Text('Create Family'),
@@ -521,6 +720,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> {
                   await Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const JoinFamilyScreen()));
                   await _loadFamily();
+    _connectLive();
                   if (_familyId != null && _autoShare) _applySharing(true, auto: true);
                 },
                 child: const Text('Join with invite code'),
