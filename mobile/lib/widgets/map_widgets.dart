@@ -1,9 +1,13 @@
 import 'app_logo_mark.dart';
+import '../screens/profile/profile_photo.dart';
+import '../services/member_photos.dart';
 import 'package:flutter/material.dart';
 import '../screens/trusted/trusted_widgets.dart';
 
 class MapMember {
-  const MapMember({required this.name, this.status, this.online = false});
+  const MapMember({required this.name, this.status, this.online = false, this.userId, this.isMe = false});
+  final String? userId;
+  final bool isMe;
   final String name;
   final String? status;
   final bool online;
@@ -63,7 +67,7 @@ class MemberStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     if (members.isEmpty) return const SizedBox.shrink();
     return SizedBox(
-      height: 64,
+      height: 76,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: members.length,
@@ -74,10 +78,14 @@ class MemberStrip extends StatelessWidget {
             onTap: () => onTap?.call(m),
             child: Column(children: [
               Stack(children: [
-                CircleAvatar(
-                  radius: 21,
-                  backgroundColor: kViolet.withValues(alpha: 0.5),
-                  child: Text(initialsOf(m.name), style: const TextStyle(fontWeight: FontWeight.bold)),
+                Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white,
+                    boxShadow: [BoxShadow(blurRadius: 4, color: Colors.black38)],
+                  ),
+                  child: MemberAvatar(member: m, radius: 21),
                 ),
                 Positioned(
                   right: 0,
@@ -94,7 +102,14 @@ class MemberStrip extends StatelessWidget {
                 ),
               ]),
               const SizedBox(height: 4),
-              Text(m.name.split(' ').first, style: const TextStyle(fontSize: 11, shadows: [Shadow(blurRadius: 4)])),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(m.name.split(' ').first, style: const TextStyle(fontSize: 11)),
+              ),
             ]),
           );
         },
@@ -180,7 +195,7 @@ class FamilyPanel extends StatelessWidget {
             ListTile(
               contentPadding: EdgeInsets.zero,
               onTap: () => onTap?.call(m),
-              leading: CircleAvatar(backgroundColor: kViolet.withValues(alpha: 0.4), child: Text(initialsOf(m.name))),
+              leading: MemberAvatar(member: m, radius: 20),
               title: Text(m.name),
               subtitle: Text(m.status ?? (m.online ? 'Online' : 'Offline')),
               trailing: Icon(Icons.circle, size: 10, color: m.online ? Colors.green : Colors.grey),
@@ -189,4 +204,27 @@ class FamilyPanel extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Profile photo if the member has one, otherwise their initials.
+class MemberAvatar extends StatelessWidget {
+  const MemberAvatar({super.key, required this.member, this.radius = 20});
+  final MapMember member;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([MemberPhotos.instance, ProfilePhotoStore.instance]),
+        builder: (context, _) {
+          final b = member.isMe ? ProfilePhotoStore.instance.bytes : MemberPhotos.instance.of(member.userId);
+          return CircleAvatar(
+            radius: radius,
+            backgroundColor: kViolet.withValues(alpha: 0.5),
+            backgroundImage: b == null ? null : MemoryImage(b),
+            child: b == null
+                ? Text(initialsOf(member.name), style: TextStyle(fontWeight: FontWeight.bold, fontSize: radius * 0.7))
+                : null,
+          );
+        },
+      );
 }
