@@ -1,3 +1,4 @@
+import 'screens/lock/app_lock_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'screens/auth/login_screen.dart';
@@ -49,6 +50,7 @@ class FamSafeApp extends StatelessWidget {
       child: const LoginScreen(),
       builder: (context, auth, splash) => MaterialApp(
         title: 'FamSafe',
+        builder: (context, child) => AppLockGate(child: child ?? const SizedBox.shrink()),
         theme: _blackTheme(),
         darkTheme: _blackTheme(),
         themeMode: ThemeMode.dark,
