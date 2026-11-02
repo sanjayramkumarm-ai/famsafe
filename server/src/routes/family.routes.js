@@ -263,6 +263,17 @@ const revokeHandler = asyncH(async (req, res) => {
 router.post('/:familyId/invitations/:invitationId/revoke', loadFamily({ roles: ['owner'] }), revokeHandler);
 router.delete('/:familyId/invitations/:invitationId', loadFamily({ roles: ['owner'] }), revokeHandler);
 
+// A member's profile photo, visible only to people in the same family.
+router.get('/:familyId/members/:userId/photo', loadFamily(), asyncH(async (req, res) => {
+  const { userId } = req.params;
+  if (!isId(userId)) return res.status(400).json({ error: 'Invalid user id' });
+  if (!req.family.memberIds.some((id) => same(id, userId))) return res.status(404).json({ error: 'Member not found' });
+  const p = await require('../models/ProfilePhoto').findOne({ userId });
+  if (!p) return res.status(404).json({ error: 'No profile photo' });
+  res.set({ 'Content-Type': p.contentType, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
+  res.send(Buffer.from(p.data));
+}));
+
 // ---------- member management ----------
 const removeMember = asyncH(async (req, res) => {
   const { userId } = req.params;
@@ -327,6 +338,7 @@ router.post('/:familyId/consent', loadFamily(), asyncH(async (req, res) => {
     );
   }
   await LocationShare.findOneAndUpdate({ userId: req.user._id }, { $set: { familyId: req.family._id, sharingEnabled: val } }, { upsert: true, setDefaultsOnInsert: true });
+  try { require('../sockets')().to(`family:${req.family._id}`).emit('family:sharing', { userId: String(req.user._id), sharing: val }); } catch (_) {}
   res.json({ ok: true, shareLocation: val });
 }));
 

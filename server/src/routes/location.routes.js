@@ -10,6 +10,14 @@ const ID_RE = /^[a-f0-9]{24}$/i;
 const same = (a, b) => String(a) === String(b);
 const STALE_MS = 5 * 60 * 1000; // older than 5 minutes = "last seen", not live
 
+const rateLimit = require('express-rate-limit');
+const locLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? 1000 : 30,
+  keyGenerator: (req) => String(req.userId || 'anon'),
+  message: { error: 'Too many location updates' },
+});
+
 router.use(auth, loadUser);
 
 // Turn sharing on or off for the caller. The same flag shows as consent on the Family screen.
@@ -37,11 +45,12 @@ router.patch('/sharing', asyncH(async (req, res) => {
       { $push: { memberInfo: { userId: req.user._id, joinedAt: new Date(), shareLocation: sharingEnabled } } }
     );
   }
+  try { require('../sockets')().to(`family:${family._id}`).emit('family:sharing', { userId: String(req.user._id), sharing: sharingEnabled }); } catch (_) {}
   res.json({ ok: true, sharingEnabled });
 }));
 
 // Store the caller's position. Refused unless the caller has switched sharing on.
-router.post('/', asyncH(async (req, res) => {
+router.post('/', locLimiter, asyncH(async (req, res) => {
   const { latitude, longitude, accuracy } = req.body || {};
   if (typeof latitude !== 'number' || typeof longitude !== 'number' ||
       latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {

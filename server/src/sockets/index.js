@@ -43,6 +43,8 @@ ioInstance.on('connection', (socket) => {
       if (typeof data?.latitude !== 'number' || typeof data?.longitude !== 'number') {
         return ack?.({ ok: false, error: 'Invalid payload' });
       }
+      // Locations are accepted only through POST /api/locations, where consent and family checks live.
+      return ack?.({ ok: false, error: 'Use the REST API to send locations' });
       socket.to(`family:${data.familyId}`).emit('family:location', {
         userId: socket.userId, latitude: data.latitude, longitude: data.longitude,
         accuracy: data.accuracy || null, recordedAt: new Date().toISOString(),
@@ -61,3 +63,11 @@ module.exports = function io() {
   return ioInstance;
 };
 module.exports.initSockets = initSockets;
+module.exports.leaveFamily = function leaveFamily(userId, familyId) {
+  if (!ioInstance) return;
+  try {
+    ioInstance.in(`user:${userId}`).socketsLeave(`family:${familyId}`);
+    ioInstance.to(`user:${userId}`).emit('family:removed', { familyId: String(familyId) });
+    ioInstance.to(`family:${familyId}`).emit('family:sharing', { userId: String(userId), sharing: false });
+  } catch (_) { /* older socket.io: REST checks still protect the data */ }
+};
