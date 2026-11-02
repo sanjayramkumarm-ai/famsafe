@@ -63,4 +63,23 @@ router.post('/password', pwLimiter, asyncH(async (req, res) => {
   res.json({ ok: true, accessToken, refreshToken });
 }));
 
+const sessionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? 1000 : 10,
+  keyGenerator: (req) => String(req.userId || 'anon'),
+  message: { error: 'Too many attempts. Please try again later.' },
+});
+
+// Replaces the stored refresh token, so refresh tokens on every OTHER device stop working.
+// This device gets new tokens in the response.
+router.post('/sessions/revoke-others', sessionLimiter, asyncH(async (req, res) => {
+  const u = req.user;
+  const accessToken = jwt.sign({ sub: String(u._id) }, JWT_SECRET, { expiresIn: ACCESS_TOKEN_TTL, issuer: 'famsafe' });
+  const refreshToken = jwt.sign({ sub: String(u._id), typ: 'refresh' }, JWT_REFRESH_SECRET,
+    { expiresIn: REFRESH_TOKEN_TTL_SECONDS, issuer: 'famsafe' });
+  await u.setRefreshToken(refreshToken);
+  await u.save();
+  res.json({ ok: true, accessToken, refreshToken });
+}));
+
 module.exports = router;
