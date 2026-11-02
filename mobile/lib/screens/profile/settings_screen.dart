@@ -1,3 +1,4 @@
+import 'theme_settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
@@ -89,9 +90,8 @@ class SettingsScreen extends StatelessWidget {
                 subtitle: 'GPS and location-sharing controls',
                 onTap: () => _open(context, const LocationPermissionsScreen()),
               ),
-              SettingsTile(
-                icon: Icons.shield_outlined,
-                title: 'Privacy & Security',
+              SettingsTile(icon: Icons.palette_outlined, title: 'Appearance', subtitle: 'Light, dark or system theme', onTap: () => _open(context, const ThemeSettingsScreen())),
+              SettingsTile(icon: Icons.shield_outlined, title: 'Privacy & Security',
                 subtitle: 'Control your personal information',
                 onTap: () => _open(context, const PrivacySecurityScreen()),
               ),

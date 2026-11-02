@@ -6,6 +6,7 @@ import 'screens/auth/register_screen.dart';
 import 'screens/main_shell.dart';
 import 'screens/sos/sos_screen.dart';
 import 'providers/auth_provider.dart';
+import 'providers/theme_provider.dart';
 
 class FamSafeApp extends StatelessWidget {
   const FamSafeApp({super.key});
@@ -44,26 +45,63 @@ class FamSafeApp extends StatelessWidget {
     );
   }
 
+  ThemeData _lightTheme() {
+    final base = ColorScheme.fromSeed(seedColor: const Color(0xFF7C4DFF), brightness: Brightness.light);
+    final scheme = base.copyWith(
+      surface: Colors.white,
+      surfaceContainerLowest: Colors.white,
+      surfaceContainerLow: const Color(0xFFF7F5FC),
+      surfaceContainer: const Color(0xFFF1EEF8),
+      surfaceContainerHigh: const Color(0xFFEBE7F5),
+      surfaceContainerHighest: const Color(0xFFE5E0F0),
+      secondary: const Color(0xFF26A69A),
+    );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: scheme,
+      scaffoldBackgroundColor: Colors.white,
+      canvasColor: Colors.white,
+      appBarTheme: const AppBarTheme(backgroundColor: Colors.white, surfaceTintColor: Colors.transparent),
+      navigationBarTheme: const NavigationBarThemeData(backgroundColor: Colors.white, surfaceTintColor: Colors.transparent),
+      cardTheme: CardThemeData(
+        color: const Color(0xFFF1EEF8),
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+      dialogTheme: const DialogThemeData(backgroundColor: Colors.white),
+      bottomSheetTheme: const BottomSheetThemeData(backgroundColor: Colors.white),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 24),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Consumer<AuthProvider>(
-      child: const LoginScreen(),
-      builder: (context, auth, splash) => MaterialApp(
-        title: 'FamSafe',
-        builder: (context, child) => AppLockGate(child: child ?? const SizedBox.shrink()),
-        theme: _blackTheme(),
-        darkTheme: _blackTheme(),
-        themeMode: ThemeMode.dark,
-        home: auth.isBootstrapping
-            ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-            : auth.user == null
-                ? splash
-                : const MainShell(),
-        routes: {
-          '/login': (_) => const LoginScreen(),
-          '/register': (_) => const RegisterScreen(),
-          '/sos': (_) => const SosScreen(),
-        },
+    return ChangeNotifierProvider<ThemeProvider>(
+      create: (_) => ThemeProvider()..load(),
+      child: Consumer2<AuthProvider, ThemeProvider>(
+        child: const LoginScreen(),
+        builder: (context, auth, theme, splash) => MaterialApp(
+          title: 'FamSafe',
+          builder: (context, child) => AppLockGate(child: child ?? const SizedBox.shrink()),
+          theme: _lightTheme(),
+          darkTheme: _blackTheme(),
+          themeMode: theme.mode,
+          home: auth.isBootstrapping
+              ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+              : auth.user == null
+                  ? splash
+                  : const MainShell(),
+          routes: {
+            '/login': (_) => const LoginScreen(),
+            '/register': (_) => const RegisterScreen(),
+            '/sos': (_) => const SosScreen(),
+          },
+        ),
       ),
     );
   }
