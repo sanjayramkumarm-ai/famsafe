@@ -4,6 +4,7 @@ import '../../providers/auth_provider.dart';
 import '../trusted/trusted_contacts_screen.dart';
 import '../trusted/trusted_widgets.dart';
 import 'about_screen.dart';
+import 'account_settings_screen.dart';
 import 'coming_soon_screen.dart';
 import 'data_deletion_screen.dart';
 import 'help_support_screen.dart';
@@ -71,7 +72,7 @@ class SettingsScreen extends StatelessWidget {
                 icon: Icons.person_outline,
                 title: 'Account Settings',
                 subtitle: 'Personal information and account details',
-                onTap: () => _open(context, const EditProfileScreen()),
+                onTap: () => _open(context, const AccountSettingsScreen()),
               ),
               SettingsTile(
                 icon: Icons.notifications_none,
