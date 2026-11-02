@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -12,6 +13,7 @@ class LocationService {
         title: const Text('Location access'),
         content: const Text(
           'FamSafe uses your location to share it with family members YOU choose. '
+          'While sharing is on, a notification stays visible so sharing continues when your screen is locked. '
           'You can pause sharing at any time from the Map screen.',
         ),
         actions: [
@@ -39,9 +41,24 @@ class LocationService {
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
       );
 
+  LocationSettings _settings() {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 25,
+        intervalDuration: const Duration(seconds: 10),
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'FamSafe: sharing your location',
+          notificationText: 'Your family can see where you are. Turn off sharing on the Map screen to stop.',
+          setOngoing: true,
+        ),
+      );
+    }
+    return const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 25);
+  }
+
   Stream<Position> streamLocation() {
-    const settings = LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 25);
-    final stream = Geolocator.getPositionStream(locationSettings: settings).asBroadcastStream();
+    final stream = Geolocator.getPositionStream(locationSettings: _settings()).asBroadcastStream();
     _sub?.cancel();
     _sub = stream.listen((_) {});
     return stream;
