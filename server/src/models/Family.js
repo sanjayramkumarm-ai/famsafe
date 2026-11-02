@@ -23,6 +23,11 @@ const familySchema = new mongoose.Schema(
       validate: [(v) => v.length <= MAX_MEMBERS, `A family can have at most ${MAX_MEMBERS} members`],
     },
     adminIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    // Owner-chosen capacity (owner included). Old documents without it fall back to MAX_MEMBERS.
+    maxMembers: { type: Number, default: Number(MAX_MEMBERS) || 10, min: 2, max: Number(MAX_MEMBERS) || 10 },
+    // Permanent family code: HMAC hash for lookup, AES-256-GCM copy so members can see it.
+    joinCodeHash: { type: String, index: { unique: true, sparse: true } },
+    joinCodeEnc: { type: String },
     memberInfo: { type: [memberInfoSchema], default: [] },
 
     // Legacy single-code fields. No longer used (see models/Invitation.js). Kept so old documents load.

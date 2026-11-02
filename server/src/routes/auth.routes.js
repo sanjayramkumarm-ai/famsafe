@@ -62,6 +62,8 @@ router.post('/refresh', asyncH(async (req, res) => {
   res.json({ accessToken: signAccess(user._id) });
 }));
 
+router.get('/me', auth, loadUser, (req, res) => res.json({ user: req.user.toPublic() }));
+
 router.post('/logout', auth, loadUser, asyncH(async (req, res) => {
   req.user.refreshTokenHash = null;
   req.user.fcmToken = '';

@@ -7,8 +7,10 @@ const Invitation = require('../models/Invitation');
 const LocationShare = require('../models/LocationShare');
 const { auth, loadUser, MAX_MEMBERS } = require('../middleware/auth');
 const { asyncH } = require('../utils/asyncHandler');
+const familyCode = require('../utils/familyCode');
 
 const MAX = Number(MAX_MEMBERS) || 10;
+const MIN_CAP = Math.min(4, MAX);
 const ID_RE = /^[a-f0-9]{24}$/i;
 const isId = (v) => ID_RE.test(String(v));
 const oid = (v) => new mongoose.Types.ObjectId(String(v));
@@ -38,6 +40,8 @@ function roleOf(family, userId) {
   return null;
 }
 
+const capOf = (f) => Math.min(MAX, Number(f.maxMembers) || MAX);
+
 const summary = (f) => ({
   id: f._id,
   _id: f._id,
@@ -45,7 +49,9 @@ const summary = (f) => ({
   managerId: f.managerId,
   createdAt: f.createdAt,
   memberCount: f.memberIds.length,
-  maxMembers: MAX,
+  maxMembers: capOf(f),
+  availableSpaces: Math.max(0, capOf(f) - f.memberIds.length),
+  maxAllowed: MAX,
 });
 
 // Non-async on purpose: returns the middleware function itself.
@@ -129,6 +135,32 @@ async function createInvitation(familyId, userId, { hours = 24, maxUses = 5 } = 
   throw new Error('Could not generate a unique invitation code');
 }
 
+// ---------- permanent family code ----------
+async function ensureFamilyCode(family, { force = false } = {}) {
+  if (!force && family.joinCodeEnc) {
+    const plain = familyCode.decrypt(family.joinCodeEnc);
+    if (plain) return plain;
+  }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = Invitation.generateCode();
+    const filter = { _id: family._id };
+    if (!force) filter.joinCodeEnc = family.joinCodeEnc || null; // only set if nobody else did first
+    try {
+      const r = await Family.updateOne(filter, {
+        $set: { joinCodeHash: Invitation.hashCode(code), joinCodeEnc: familyCode.encrypt(code) },
+      });
+      if (r.modifiedCount === 1) return code;
+      const fresh = await Family.findById(family._id).select('joinCodeEnc');
+      const plain = fresh && fresh.joinCodeEnc ? familyCode.decrypt(fresh.joinCodeEnc) : null;
+      if (plain) return plain;
+    } catch (e) {
+      if (e && e.code === 11000) continue;
+      throw e;
+    }
+  }
+  throw new Error('Could not generate a family code');
+}
+
 // ---------- create / mine / join ----------
 router.post('/', asyncH(async (req, res) => {
   const name = String((req.body && req.body.name) || '').trim();
@@ -166,60 +198,76 @@ router.get('/mine', asyncH(async (req, res) => {
     }).sort({ createdAt: -1 }).limit(20);
     invitations = rows.filter((i) => i.usedCount < i.maxUses).map(serializeInvitation);
   }
-  res.json({ family: summary(family), role, members, invitations });
+  let code = null;
+  try { code = await ensureFamilyCode(family); } catch (e) { console.error('family code:', e.message); }
+  res.json({ family: summary(family), role, members, invitations, familyCode: code });
 }));
 
 router.post('/join', joinLimiter, asyncH(async (req, res) => {
   const code = Invitation.normalize(req.body && req.body.code);
   if (!code) return res.status(400).json({ error: 'Invitation code required' });
+  const codeHash = Invitation.hashCode(code);
 
-  const inv = await Invitation.findOne({ codeHash: Invitation.hashCode(code) });
-  if (!inv) return res.status(404).json({ error: 'Invalid or expired invitation code' });
-  if (inv.revokedAt) return res.status(410).json({ error: 'This invitation has been revoked' });
-  if (inv.expiresAt.getTime() <= Date.now()) return res.status(410).json({ error: 'This invitation has expired' });
-  if (inv.usedCount >= inv.maxUses) return res.status(410).json({ error: 'This invitation has reached its usage limit' });
+  // The code is either a one-off invitation or the family's permanent code.
+  const inv = await Invitation.findOne({ codeHash });
+  let familyId;
+  if (inv) {
+    if (inv.revokedAt) return res.status(410).json({ error: 'This invitation has been revoked' });
+    if (inv.expiresAt.getTime() <= Date.now()) return res.status(410).json({ error: 'This invitation has expired' });
+    if (inv.usedCount >= inv.maxUses) return res.status(410).json({ error: 'This invitation has reached its usage limit' });
+    familyId = inv.familyId;
+  } else {
+    const byCode = await Family.findOne({ joinCodeHash: codeHash }).select('_id');
+    if (!byCode) return res.status(404).json({ error: 'Invalid or expired invitation code' });
+    familyId = byCode._id;
+  }
 
   const current = await Family.findOne({ memberIds: req.user._id }).select('_id');
   if (current) {
     return res.status(409).json({
-      error: same(current._id, inv.familyId)
+      error: same(current._id, familyId)
         ? 'You are already a member of this family'
         : 'Leave your current family before joining another',
     });
   }
 
-  // Atomic add: not already a member AND still room.
+  // Atomic add: not already a member AND still room under the owner's capacity (owner counts).
   const family = await Family.findOneAndUpdate(
-    { _id: inv.familyId, memberIds: { $ne: req.user._id }, $expr: { $lt: [{ $size: '$memberIds' }, MAX] } },
+    {
+      _id: familyId,
+      memberIds: { $ne: req.user._id },
+      $expr: { $lt: [{ $size: '$memberIds' }, { $ifNull: ['$maxMembers', MAX] }] },
+    },
     { $push: { memberIds: req.user._id, memberInfo: { userId: req.user._id, joinedAt: new Date(), shareLocation: false } } },
     { new: true }
   );
   if (!family) {
-    const f = await Family.findById(inv.familyId).select('memberIds');
+    const f = await Family.findById(familyId).select('memberIds maxMembers');
     if (!f) return res.status(404).json({ error: 'Invalid or expired invitation code' });
     if (f.memberIds.some((id) => same(id, req.user._id))) {
       return res.status(409).json({ error: 'You are already a member of this family' });
     }
-    return res.status(409).json({ error: `Family is full (max ${MAX} members)` });
+    return res.status(409).json({ error: `This family is full (${capOf(f)} members). Ask the owner to increase the capacity.` });
   }
 
-  // Atomic consume. If it lost a race (revoked, expired or used up in between), undo the join.
-  const used = await Invitation.findOneAndUpdate(
-    { _id: inv._id, revokedAt: null, expiresAt: { $gt: new Date() }, $expr: { $lt: ['$usedCount', '$maxUses'] } },
-    { $inc: { usedCount: 1 }, $addToSet: { usedBy: req.user._id } },
-    { new: true }
-  );
-  if (!used) {
-    await Family.updateOne(
-      { _id: inv.familyId },
-      { $pull: { memberIds: req.user._id, adminIds: req.user._id, memberInfo: { userId: req.user._id } } }
+  // One-off invitations are consumed atomically. If it lost a race, undo the join.
+  if (inv) {
+    const used = await Invitation.findOneAndUpdate(
+      { _id: inv._id, revokedAt: null, expiresAt: { $gt: new Date() }, $expr: { $lt: ['$usedCount', '$maxUses'] } },
+      { $inc: { usedCount: 1 }, $addToSet: { usedBy: req.user._id } },
+      { new: true }
     );
-    return res.status(410).json({ error: 'This invitation is no longer valid' });
+    if (!used) {
+      await Family.updateOne(
+        { _id: familyId },
+        { $pull: { memberIds: req.user._id, adminIds: req.user._id, memberInfo: { userId: req.user._id } } }
+      );
+      return res.status(410).json({ error: 'This invitation is no longer valid' });
+    }
   }
 
   res.json({ family: summary(family), role: 'member' });
 }));
-
 // ---------- single family ----------
 router.get('/:familyId', loadFamily(), asyncH(async (req, res) => {
   res.json({ family: summary(req.family), role: req.role });
@@ -229,8 +277,42 @@ router.get('/:familyId/members', loadFamily(), asyncH(async (req, res) => {
   res.json({ members: await listMembers(req.family, req.user._id), managerId: req.family.managerId });
 }));
 
+// ---------- family code and capacity ----------
+// Any member can read the code. Only the owner can replace it.
+router.get('/:familyId/code', loadFamily(), asyncH(async (req, res) => {
+  res.json({ familyCode: await ensureFamilyCode(req.family) });
+}));
+
+router.post('/:familyId/code/regenerate', loadFamily({ roles: ['owner'] }), asyncH(async (req, res) => {
+  res.json({ familyCode: await ensureFamilyCode(req.family, { force: true }) });
+}));
+
+// Owner only. Applies only while the family has <= n members, so nobody is ever removed.
+const capacityHandler = asyncH(async (req, res) => {
+  const n = Number(req.body && req.body.maxMembers);
+  if (!Number.isInteger(n) || n < MIN_CAP || n > MAX) {
+    return res.status(400).json({ error: `Capacity must be a whole number from ${MIN_CAP} to ${MAX}` });
+  }
+  const fam = await Family.findOneAndUpdate(
+    { _id: req.family._id, $expr: { $lte: [{ $size: '$memberIds' }, n] } },
+    { $set: { maxMembers: n } },
+    { new: true }
+  );
+  if (!fam) {
+    const f = await Family.findById(req.family._id).select('memberIds');
+    const count = f ? f.memberIds.length : 0;
+    return res.status(409).json({ error: `Capacity cannot be lower than the current ${count} members. Remove a member first.` });
+  }
+  res.json({ family: summary(fam) });
+});
+router.post('/:familyId/capacity', loadFamily({ roles: ['owner'] }), capacityHandler);
+router.patch('/:familyId/capacity', loadFamily({ roles: ['owner'] }), capacityHandler);
+
 // ---------- invitations (owner only) ----------
 const createInvitationHandler = asyncH(async (req, res) => {
+  if (req.family.memberIds.length >= capOf(req.family)) {
+    return res.status(409).json({ error: `Family is full (${capOf(req.family)} members). Increase the capacity to invite more people.` });
+  }
   const hours = clamp(req.body && req.body.expiresInHours, 1, 168, 24);
   const maxUses = clamp(req.body && req.body.maxUses, 1, 20, 5);
   const active = await Invitation.countDocuments({
