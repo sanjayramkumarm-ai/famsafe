@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../core/app_info.dart';
+import '../../widgets/app_logo.dart';
 import '../trusted/trusted_widgets.dart';
 import 'contact_actions.dart';
 import 'settings_widgets.dart';
@@ -25,7 +26,7 @@ class AboutScreen extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 560),
           child: ListView(padding: const EdgeInsets.all(16), children: [
             const SizedBox(height: 16),
-            const Icon(Icons.shield_outlined, size: 96),
+            const AppLogo(size: 120),
             const SizedBox(height: 12),
             Text(AppInfo.appName, textAlign: TextAlign.center, style: tt.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
             Text(AppInfo.tagline, textAlign: TextAlign.center, style: tt.titleMedium),
