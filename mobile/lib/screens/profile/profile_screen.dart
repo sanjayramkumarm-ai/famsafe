@@ -1,3 +1,4 @@
+import '../../widgets/app_logo_mark.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
@@ -109,7 +110,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
               children: [
                 Row(children: [
-                  const Icon(Icons.shield_outlined, size: 32),
+                  const AppLogoMark(height: 36),
                   const SizedBox(width: 8),
                   Text('FamSafe', style: tt.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
                 ]),

@@ -1,3 +1,4 @@
+import 'app_logo_mark.dart';
 import 'package:flutter/material.dart';
 import '../screens/trusted/trusted_widgets.dart';
 
@@ -25,7 +26,7 @@ class MapTopBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
         child: Row(children: [
-          const Icon(Icons.shield_outlined, size: 26),
+          const AppLogoMark(height: 30),
           const SizedBox(width: 8),
           Text('FamSafe', style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
           const Spacer(),
