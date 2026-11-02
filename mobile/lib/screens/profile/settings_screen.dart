@@ -4,7 +4,10 @@ import '../../providers/auth_provider.dart';
 import '../trusted/trusted_contacts_screen.dart';
 import '../trusted/trusted_widgets.dart';
 import 'about_screen.dart';
+import 'app_lock_screen.dart';
+import 'emergency_sos_settings_screen.dart';
 import 'account_settings_screen.dart';
+import 'privacy_security_screen.dart';
 import 'coming_soon_screen.dart';
 import 'data_deletion_screen.dart';
 import 'help_support_screen.dart';
@@ -90,8 +93,7 @@ class SettingsScreen extends StatelessWidget {
                 icon: Icons.shield_outlined,
                 title: 'Privacy & Security',
                 subtitle: 'Control your personal information',
-                onTap: () => _soon(context, 'Privacy & Security', Icons.shield_outlined, 4,
-                    'Privacy controls, login sessions and data management will appear here.'),
+                onTap: () => _open(context, const PrivacySecurityScreen()),
               ),
             ]),
 
@@ -106,8 +108,7 @@ class SettingsScreen extends StatelessWidget {
                 icon: Icons.sos_outlined,
                 title: 'Emergency SOS Settings',
                 subtitle: 'Activation, countdown and test mode',
-                onTap: () => _soon(context, 'Emergency SOS Settings', Icons.sos_outlined, 5,
-                    'SOS activation, countdown, recipients and a safe test mode will appear here.'),
+                onTap: () => _open(context, const EmergencySosSettingsScreen()),
               ),
               SettingsTile(
                 icon: Icons.route_outlined,
@@ -120,8 +121,7 @@ class SettingsScreen extends StatelessWidget {
                 icon: Icons.fingerprint,
                 title: 'App Lock & Authentication',
                 subtitle: 'PIN, fingerprint and auto-lock',
-                onTap: () => _soon(context, 'App Lock & Authentication', Icons.fingerprint, 6,
-                    'PIN protection, biometric unlock and auto-lock timing will appear here.'),
+                onTap: () => _open(context, const AppLockScreen()),
               ),
             ]),
 
