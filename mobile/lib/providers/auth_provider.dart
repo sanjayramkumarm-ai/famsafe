@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../services/api_service.dart';
+import '../services/tracking_service.dart';
 
 class User {
   final String id, name, email;
@@ -142,6 +143,7 @@ class AuthProvider extends ChangeNotifier {
 
   /// The only action that ends the session on purpose.
   Future<void> logout() async {
+    TrackingService.instance.stop();
     try {
       await ApiService.instance.post('/api/auth/logout');
     } catch (_) {}

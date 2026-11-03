@@ -158,17 +158,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Card(
-                  color: trustedCard(context),
-                  child: SwitchListTile(
-                    secondary: const Icon(Icons.location_on_outlined),
-                    title: const Text('Share my live location'),
-                    subtitle: const Text('Only members you authorize can see it.'),
-                    value: _loadingSharing ? false : _sharing,
-                    onChanged: _loadingSharing ? null : _toggleSharing,
-                  ),
-                ),
-                const SizedBox(height: 12),
                 _navRow(Icons.sos, Colors.red, 'Emergency SOS', () => Navigator.pushNamed(context, '/sos')),
                 const SizedBox(height: 10),
                 _navRow(Icons.contact_emergency_rounded, null, 'Trusted Contacts', () => _open(const TrustedContactsScreen())),

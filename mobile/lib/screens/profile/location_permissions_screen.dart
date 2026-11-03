@@ -211,7 +211,7 @@ class _LocationPermissionsScreenState extends State<LocationPermissionsScreen> w
             ),
             const InfoRow(Icons.my_location, 'Precise location', 'Used to show where you are and to include it in SOS alerts.'),
             const InfoRow(Icons.group_outlined, 'Shared only by choice', 'Your location is shared only when you turn sharing on, start a journey or send an SOS.'),
-            const InfoRow(Icons.battery_5_bar, 'Battery', 'Live tracking runs only during an active journey or SOS.'),
+            const InfoRow(Icons.battery_5_bar, 'Battery', 'While sharing is on, a notification stays visible and GPS runs in the background. Turn sharing off to stop it.'),
             const SizedBox(height: 24),
           ]),
         ),

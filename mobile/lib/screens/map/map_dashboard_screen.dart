@@ -6,6 +6,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../../services/api_service.dart';
 import '../../services/location_service.dart';
+import '../../services/tracking_service.dart';
 import '../../services/socket_service.dart';
 import '../../services/member_photos.dart';
 import '../../providers/auth_provider.dart';
@@ -14,13 +15,18 @@ import 'package:provider/provider.dart';
 import '../../widgets/map_widgets.dart';
 import '../family/create_family_screen.dart';
 import '../family/join_family_screen.dart';
+import '../../widgets/family_onboarding.dart';
+
 
 class FamilyLocation {
   final String userId, name;
   final double lat, lng;
   final DateTime recordedAt;
-  final bool stale;
-  FamilyLocation(this.userId, this.name, this.lat, this.lng, this.recordedAt, this.stale);
+  final bool _staleFlag;
+  final double? accuracy;
+  FamilyLocation(this.userId, this.name, this.lat, this.lng, this.recordedAt, this._staleFlag, {this.accuracy});
+  // Live only while the phone's own GPS timestamp is fresh.
+  bool get stale => _staleFlag || DateTime.now().difference(recordedAt) > const Duration(seconds: 150);
   LatLng get point => LatLng(lat, lng);
 }
 
@@ -54,6 +60,8 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
   bool _autoShare = true; // user's choice; false only if they switched sharing off by hand
   bool _busy = false;
   String? _familyId;
+  bool _serverConsent = false;   // the saved consent flag on the server
+  bool _resumeAfterGps = false;  // sharing paused only because phone location was switched off
   bool _loading = true;
   int _layer = 0; // 0 standard, 1 dark, 2 satellite
   LatLng? _me;
@@ -66,12 +74,16 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
   void initState() {
     super.initState();
     _ac.addListener(_followMove);
+    TrackingService.instance.last.addListener(_onTrackPos);
+    TrackingService.instance.stateN.addListener(_onTrackState);
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    TrackingService.instance.last.removeListener(_onTrackPos);
+    TrackingService.instance.stateN.removeListener(_onTrackState);
     _ac.dispose();
     _offLive();
     _svcSub?.cancel();
@@ -102,22 +114,25 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
     _svcSub = Geolocator.getServiceStatusStream().listen(_onServiceStatus);
     // Keep other members fresh without tapping anything.
     _poll = Timer.periodic(const Duration(seconds: 20), (_) => _refreshLocations());
-    if (_familyId != null && _autoShare) await _applySharing(true, auto: true);
+    if (_familyId != null && _serverConsent && _autoShare) await _applySharing(true, auto: true);
   }
 
   Future<void> _onServiceStatus(ServiceStatus s) async {
     if (_familyId == null) return;
     if (s == ServiceStatus.disabled) {
       if (_sharing) {
+        _resumeAfterGps = true;
         await _applySharing(false, auto: true);
         _snack('Phone location is off. Live sharing stopped.');
       }
     } else if (s == ServiceStatus.enabled) {
       _locateMe();
-      if (_autoShare) await _applySharing(true, auto: true);
+      if (_autoShare && _resumeAfterGps) {
+        _resumeAfterGps = false;
+        await _applySharing(true, auto: true);
+      }
     }
   }
-
   void _setMe(LatLng p, {bool move = false}) {
     if (!mounted) return;
     setState(() => _me = p);
@@ -148,6 +163,8 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
     try {
       final res = await ApiService.instance.get('/api/families/mine');
       _familyId = (res['family']?['_id'] ?? res['familyId'])?.toString();
+      final ms = res['members'];
+      _serverConsent = ms is List && ms.any((m) => m is Map && m['isMe'] == true && m['shareLocation'] == true);
     } catch (_) {
       _familyId = null;
     }
@@ -183,6 +200,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
           lng,
           recorded?.toLocal() ?? DateTime.now(),
           recorded == null || loc['stale'] != false,
+          accuracy: (loc['accuracy'] as num?)?.toDouble(),
         ));
       }
       if (mounted) {
@@ -195,37 +213,34 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
     }
   }
 
-  Future<void> _sendLocation(double lat, double lng, double accuracy) async {
-    try {
-      await ApiService.instance.post('/api/locations', data: {
-        'latitude': lat, 'longitude': lng, 'accuracy': accuracy,
-      });
-      _uploadErrShown = false;
-    } catch (e) {
-      if (!_uploadErrShown) {
-        _uploadErrShown = true;
-        _snack('Could not send your location: ${e is ApiException ? e.message : e}');
-      }
+  void _onTrackPos() {
+    final p = TrackingService.instance.last.value;
+    if (p != null) _setMe(LatLng(p.latitude, p.longitude)); // never moves the camera
+  }
+
+  void _onTrackState() {
+    if (!mounted) return;
+    final st = TrackingService.instance.state;
+    if (st == TrackState.permissionLost && _sharing) {
+      _applySharing(false, auto: true);
+      _snack('Location permission was removed, so sharing stopped. Allow it again in the phone settings to share.');
+    } else if (st == TrackState.sharingOff && _sharing) {
+      _sharing = false;
+      _snack('Sharing was turned off.');
     }
+    setState(() {});
   }
 
   Future<void> _startStreaming() async {
-    final me = await _locationService.getCurrentLocation();
-    _setMe(LatLng(me.latitude, me.longitude), move: true);
-    await _sendLocation(me.latitude, me.longitude, me.accuracy);
-    await _posSub?.cancel();
-    _posSub = _locationService.streamLocation().listen((pos) async {
-      _setMe(LatLng(pos.latitude, pos.longitude));
-      await _sendLocation(pos.latitude, pos.longitude, pos.accuracy);
-    });
+    final ok = await TrackingService.instance.start(familyId: _familyId!);
+    if (!ok) throw StateError('tracking not started');
   }
 
   Future<void> _stopStreaming() async {
     await _posSub?.cancel();
     _posSub = null;
-    _locationService.stop();
+    TrackingService.instance.stop();
   }
-
   /// Turns live sharing on or off. [auto] means it was triggered by the phone's
   /// location switch or app start, so it never shows a permission popup.
   Future<void> _applySharing(bool value, {bool auto = false}) async {
@@ -381,7 +396,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
     }
     final rec = DateTime.tryParse('${d['recordedAt']}')?.toLocal() ?? DateTime.now();
     final list = [..._family];
-    list[i] = FamilyLocation(uid, _family[i].name, lat, lng, rec, false);
+    list[i] = FamilyLocation(uid, _family[i].name, lat, lng, rec, false, accuracy: (d['accuracy'] as num?)?.toDouble());
     _retarget(list);
     setState(() => _family = list);
   }
@@ -473,7 +488,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
             const SizedBox(height: 8),
             Text(f.stale
                 ? 'LAST KNOWN LOCATION. Last seen at $time. This is not a live location.'
-                : 'LIVE. Updated at $time.'),
+                : 'LIVE. Updated at $time.${f.accuracy != null ? ' GPS accuracy about ${f.accuracy!.round()} m. This is an estimate, not an exact position.' : ''}'),
             const SizedBox(height: 12),
             FilledButton.tonalIcon(
               onPressed: () {
@@ -494,7 +509,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
 
   List<MapMember> _members() => [
         if (_me != null && _sharing)
-          const MapMember(name: 'You', isMe: true, online: true, status: 'Sharing live'),
+          MapMember(name: 'You', isMe: true, online: TrackingService.instance.state == TrackState.live, status: TrackingService.instance.label),
         for (final f in _family)
           MapMember(
             userId: f.userId,
@@ -502,7 +517,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
             online: !f.stale,
             status: f.stale
                 ? 'Last seen at ${TimeOfDay.fromDateTime(f.recordedAt).format(context)}'
-                : 'Live, updated ${TimeOfDay.fromDateTime(f.recordedAt).format(context)}',
+                : 'Live, updated ${TimeOfDay.fromDateTime(f.recordedAt).format(context)}${f.accuracy != null ? ', accuracy about ${f.accuracy!.round()} m' : ''}',
           ),
       ];
 
@@ -694,39 +709,21 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
     );
   }
 
-  Widget _noFamily(BuildContext context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.family_restroom, size: 64),
-              const SizedBox(height: 16),
-              const Text('Create or join a family to start sharing locations.',
-                  textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: () async {
-                  await Navigator.push(context,
-                      MaterialPageRoute(builder: (_) => const CreateFamilyScreen()));
-                  await _loadFamily();
+  Future<void> _afterFamilyChange() async {
+    await _loadFamily();
     _connectLive();
-                  if (_familyId != null && _autoShare) _applySharing(true, auto: true);
-                },
-                child: const Text('Create Family'),
-              ),
-              TextButton(
-                onPressed: () async {
-                  await Navigator.push(context,
-                      MaterialPageRoute(builder: (_) => const JoinFamilyScreen()));
-                  await _loadFamily();
-    _connectLive();
-                  if (_familyId != null && _autoShare) _applySharing(true, auto: true);
-                },
-                child: const Text('Join with invite code'),
-              ),
-            ],
-          ),
-        ),
+    if (_familyId != null && _serverConsent && _autoShare) _applySharing(true, auto: true);
+  }
+
+  Widget _noFamily(BuildContext context) => FamilyOnboarding(
+        bottomPadding: 120,
+        onCreate: () async {
+          await Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateFamilyScreen()));
+          await _afterFamilyChange();
+        },
+        onJoin: () async {
+          await Navigator.push(context, MaterialPageRoute(builder: (_) => const JoinFamilyScreen()));
+          await _afterFamilyChange();
+        },
       );
 }

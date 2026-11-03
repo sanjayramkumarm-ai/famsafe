@@ -8,6 +8,7 @@ import 'family_api.dart';
 import 'family_code_card.dart';
 import 'invite_code_view.dart';
 import 'join_family_screen.dart';
+import '../../widgets/family_onboarding.dart';
 
 class FamilyScreen extends StatefulWidget {
   const FamilyScreen({super.key});
@@ -322,50 +323,10 @@ class _FamilyScreenState extends State<FamilyScreen> {
     );
   }
 
-  Widget _emptyView() {
-    final cs = Theme.of(context).colorScheme;
-    final tt = Theme.of(context).textTheme;
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 120,
-                height: 120,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primary.withAlpha(36)),
-                child: Icon(Icons.family_restroom_rounded, size: 64, color: cs.primary),
-              ),
-            ),
-            const SizedBox(height: 24),
-            Text('Stay Connected With Your Family', textAlign: TextAlign.center, style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            Text(
-              'Create a family or join an existing family to share your location with trusted members.',
-              textAlign: TextAlign.center,
-              style: tt.bodyMedium,
-            ),
-            const SizedBox(height: 32),
-            FilledButton.icon(
-              onPressed: () => _open(const CreateFamilyScreen()),
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Create Family'),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: () => _open(const JoinFamilyScreen()),
-              icon: const Icon(Icons.vpn_key_rounded),
-              label: const Text('Join with Invite Code'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
+  Widget _emptyView() => FamilyOnboarding(
+        onCreate: () => _open(const CreateFamilyScreen()),
+        onJoin: () => _open(const JoinFamilyScreen()),
+      );
   Widget _familyView() {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
