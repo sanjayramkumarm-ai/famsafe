@@ -234,8 +234,7 @@ async function start(user, b) {
   const results = await notifyAll(j, 'journey_started', (jc) => buildStart(jc.contactId), ['active']);
   if (j.shareWithFamily) {
     await notifyFamily(j, user, 'journey_started', `${nm(user)} started a journey`,
-      `Heading to ${j.destinationName}. Expected arrival ${fmtTime(j.expectedArrival)}. Follow them live on the Map.`);
-    emitFamily(j.familyId, 'family:journey', { event: 'started', userId: String(user._id), journeyId: String(j._id) });
+      `Heading to ${j.destinationName}. Expected arrival ${fmtTime(j.expectedArrival)}.`);
   }
 
   const out = {
@@ -267,13 +266,6 @@ async function updateLocation(user, id, b) {
       journeyId: prev._id, userId: user._id, latitude: b.latitude, longitude: b.longitude,
       accuracy: acc === undefined ? null : acc, recordedAt: now,
       expiresAt: new Date(Date.now() + jcfg().retentionDays * 86400000),
-    });
-  }
-  if (prev.shareWithFamily && prev.familyId) {
-    emitFamily(prev.familyId, 'family:journey', {
-      event: 'location', userId: String(user._id), journeyId: String(prev._id),
-      latitude: b.latitude, longitude: b.longitude, accuracy: acc === undefined ? null : acc,
-      recordedAt: now.toISOString(),
     });
   }
   const d = distanceM({ latitude: b.latitude, longitude: b.longitude }, prev.destination);
@@ -352,7 +344,6 @@ async function finish(user, id, kind, opts = {}) {
       ? `${nm(user)} cancelled their journey to ${j.destinationName}.`
       : (opts.arrived ? `${nm(user)} arrived safely at ${j.destinationName}.` : `${nm(user)} ended their journey to ${j.destinationName}.`);
     await notifyFamily(j, user, 'journey_completed', 'Journey ended', msg);
-    emitFamily(j.familyId, 'family:journey', { event: 'ended', userId: String(user._id), journeyId: String(j._id) });
   }
   return { ok: true, journey: shape(j), results, linksRevoked: true };
 }
