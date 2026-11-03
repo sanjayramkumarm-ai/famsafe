@@ -4,7 +4,8 @@ const journeySchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     journeyCode: { type: String, unique: true, sparse: true },
-    familyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Family', default: null }, // legacy, no longer required
+    familyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Family', default: null }, // set when the journey is shared with a family
+    shareWithFamily: { type: Boolean, default: false },
     title: { type: String, default: '', trim: true, maxlength: 60 },
     startName: { type: String, default: '', trim: true, maxlength: 200 },
     start: {

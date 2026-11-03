@@ -5,6 +5,8 @@ const JourneyContact = require('../models/JourneyContact');
 const JourneyNotification = require('../models/JourneyNotification');
 const TrustedContact = require('../models/TrustedContact');
 const User = require('../models/User');
+const Family = require('../models/Family');
+const Notification = require('../models/Notification');
 const sms = require('./sms.provider');
 const { cfg } = require('../config/trusted');
 const { jcfg } = require('../config/journey');
@@ -20,6 +22,20 @@ const clampInt = (v, lo, hi, d) => {
 };
 const fail = (status, error, extra = {}) => ({ fail: { status, error, ...extra } });
 const nm = (u) => (u && u.name) || 'Someone';
+
+function emitFamily(familyId, event, payload) {
+  try { require('../sockets')().to(`family:${familyId}`).emit(event, payload); } catch (_) { /* sockets not ready */ }
+}
+
+async function notifyFamily(j, user, type, title, message) {
+  if (!j.shareWithFamily || !j.familyId) return;
+  const fam = await Family.findById(j.familyId).select('memberIds');
+  if (!fam) return;
+  const rows = fam.memberIds
+    .filter((id) => String(id) !== String(user._id))
+    .map((id) => ({ recipientId: id, type, title, message, relatedEntityId: j._id }));
+  if (rows.length) await Notification.insertMany(rows).catch(() => {});
+}
 
 function distanceM(a, b) {
   const R = 6371000;
@@ -57,6 +73,7 @@ function shape(j) {
     expectedArrival: j.expectedArrival,
     endedAt: j.endedAt || j.completedAt || null,
     sharingEnabled: !!j.sharingEnabled,
+    shareWithFamily: !!j.shareWithFamily,
     arrivalRadiusMeters: j.arrivalRadiusMeters || 150,
     graceMinutes: j.graceMinutes || 15,
     lastCheckInAt: j.lastCheckInAt || null,
@@ -148,9 +165,16 @@ async function start(user, b) {
     if (contacts.length !== ids.length) return fail(400, 'Only your own verified trusted contacts can be selected');
   }
 
+  let familyId = null;
+  if (b.shareWithFamily === true) {
+    const fam = await Family.findOne({ memberIds: user._id }).select('_id');
+    if (fam) familyId = fam._id;
+  }
   const startedAt = new Date();
   const doc = {
     userId: user._id,
+    familyId,
+    shareWithFamily: !!familyId,
     title: String(b.title || '').trim().slice(0, 60),
     startName: String(b.startName || '').trim().slice(0, 200),
     start: { latitude: st.latitude, longitude: st.longitude, accuracy: inRange(st.accuracy, 0, 1e6) ? st.accuracy : undefined },
@@ -208,6 +232,11 @@ async function start(user, b) {
       (link ? ` Follow (temporary link): ${link}` : '') + ` Ref ${j.journeyCode}`;
   };
   const results = await notifyAll(j, 'journey_started', (jc) => buildStart(jc.contactId), ['active']);
+  if (j.shareWithFamily) {
+    await notifyFamily(j, user, 'journey_started', `${nm(user)} started a journey`,
+      `Heading to ${j.destinationName}. Expected arrival ${fmtTime(j.expectedArrival)}. Follow them live on the Map.`);
+    emitFamily(j.familyId, 'family:journey', { event: 'started', userId: String(user._id), journeyId: String(j._id) });
+  }
 
   const out = {
     journey: shape(j),
@@ -238,6 +267,13 @@ async function updateLocation(user, id, b) {
       journeyId: prev._id, userId: user._id, latitude: b.latitude, longitude: b.longitude,
       accuracy: acc === undefined ? null : acc, recordedAt: now,
       expiresAt: new Date(Date.now() + jcfg().retentionDays * 86400000),
+    });
+  }
+  if (prev.shareWithFamily && prev.familyId) {
+    emitFamily(prev.familyId, 'family:journey', {
+      event: 'location', userId: String(user._id), journeyId: String(prev._id),
+      latitude: b.latitude, longitude: b.longitude, accuracy: acc === undefined ? null : acc,
+      recordedAt: now.toISOString(),
     });
   }
   const d = distanceM({ latitude: b.latitude, longitude: b.longitude }, prev.destination);
@@ -311,6 +347,13 @@ async function finish(user, id, kind, opts = {}) {
   else if (opts.arrived) text = `FamSafe: ${nm(user)} has arrived safely at ${j.destinationName}. Sharing has stopped. Ref ${j.journeyCode}`;
   else text = `FamSafe: ${nm(user)} ended their journey to ${j.destinationName}. Sharing has stopped. Ref ${j.journeyCode}`;
   const results = await notifyAll(j, kind === 'completed' ? 'journey_ended' : 'journey_cancelled', () => text, ['ended']);
+  if (j.shareWithFamily) {
+    const msg = kind === 'cancelled'
+      ? `${nm(user)} cancelled their journey to ${j.destinationName}.`
+      : (opts.arrived ? `${nm(user)} arrived safely at ${j.destinationName}.` : `${nm(user)} ended their journey to ${j.destinationName}.`);
+    await notifyFamily(j, user, 'journey_completed', 'Journey ended', msg);
+    emitFamily(j.familyId, 'family:journey', { event: 'ended', userId: String(user._id), journeyId: String(j._id) });
+  }
   return { ok: true, journey: shape(j), results, linksRevoked: true };
 }
 
@@ -364,6 +407,21 @@ async function history(user) {
   return { journeys: rows.map(shape) };
 }
 
+// ---------- journeys of other family members (family members only) ----------
+async function familyJourneys(user, familyId) {
+  const fam = await Family.findOne({ _id: familyId, memberIds: user._id }).select('_id memberIds');
+  if (!fam) return fail(403, 'Not a member of this family');
+  const rows = await Journey.find({ familyId: fam._id, open: true, shareWithFamily: true, userId: { $ne: user._id } }).limit(20);
+  const inFamily = rows.filter((r) => fam.memberIds.some((id) => String(id) === String(r.userId)));
+  const users = await User.find({ _id: { $in: inFamily.map((r) => r.userId) }, accountStatus: 'active' }).select('name');
+  const names = new Map(users.map((u) => [String(u._id), u.name]));
+  return {
+    journeys: inFamily
+      .filter((r) => names.has(String(r.userId)))
+      .map((r) => ({ ...shape(r), userId: String(r.userId), name: names.get(String(r.userId)) })),
+  };
+}
+
 // ---------- safety timer (runs on the server, once a minute) ----------
 async function tick(now = new Date()) {
   const out = { overdue: 0, expired: 0 };
@@ -385,6 +443,8 @@ async function tick(now = new Date()) {
     await notifyAll(claimed, 'overdue',
       () => `FamSafe: ${nm(u)} has not yet confirmed arrival at ${claimed.destinationName} (expected ${fmtTime(claimed.expectedArrival)}). ` +
         `This is NOT an emergency alert. Please try to reach them. Ref ${claimed.journeyCode}`, ['active']);
+    await notifyFamily(claimed, u || { _id: claimed.userId }, 'missed_checkin', 'Journey overdue',
+      `${nm(u)} has not confirmed arrival at ${claimed.destinationName}. Please try to reach them.`);
     out.overdue += 1;
   }
   const stale = await Journey.find({ open: true, startedAt: { $lt: new Date(now.getTime() - 48 * 60 * MIN) } }).limit(100);
@@ -400,5 +460,5 @@ async function tick(now = new Date()) {
 }
 
 module.exports = {
-  start, updateLocation, checkIn, extend, finish, revokeSharing, detail, active, history, tick, shape, distanceM, fmtTime,
+  start, updateLocation, checkIn, extend, finish, revokeSharing, detail, active, history, tick, shape, distanceM, fmtTime, familyJourneys,
 };

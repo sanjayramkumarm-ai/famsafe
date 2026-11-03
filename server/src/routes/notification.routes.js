@@ -7,6 +7,13 @@ const io = require('../sockets'); // module exports the io() function itself
 
 router.use(auth, loadUser);
 
+const LABEL = {
+  safe: 'is safe',
+  reached: 'has reached their destination',
+  travelling: 'is travelling',
+  need_help: 'needs help',
+};
+
 router.get('/', asyncH(async (req, res) => {
   const notifications = await Notification.find({ recipientId: req.user._id })
     .sort({ createdAt: -1 }).limit(50);
@@ -18,17 +25,30 @@ router.post('/:id/read', asyncH(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// Check-in status
+// Check-in status: saved, shown in every other member's Alerts tab, and pushed live.
 router.post('/:familyId/check-in', requireFamily('familyId'), asyncH(async (req, res) => {
   const { status, message } = req.body || {};
-  if (!['safe', 'reached', 'travelling', 'need_help'].includes(status)) {
+  if (!Object.keys(LABEL).includes(status)) {
     return res.status(400).json({ error: 'Invalid status' });
   }
-  const checkIn = await CheckIn.create({ userId: req.user._id, familyId: req.family._id, status, message: message || '' });
-  io().to(`family:${req.family._id}`).emit('member:checkin', {
-    userId: String(req.user._id), name: req.user.name, status, message: checkIn.message,
-  });
-  res.status(201).json({ checkIn });
+  const note = String(message || '').trim().slice(0, 200);
+  const checkIn = await CheckIn.create({ userId: req.user._id, familyId: req.family._id, status, message: note });
+  const others = req.family.memberIds.filter((id) => String(id) !== String(req.user._id));
+  if (others.length) {
+    await Notification.insertMany(others.map((id) => ({
+      recipientId: id,
+      type: 'checkin',
+      title: status === 'need_help' ? `${req.user.name} needs help` : `${req.user.name} checked in`,
+      message: `${req.user.name} ${LABEL[status]}.` + (note ? ` "${note}"` : ''),
+      relatedEntityId: checkIn._id,
+    })));
+  }
+  try {
+    io().to(`family:${req.family._id}`).emit('member:checkin', {
+      userId: String(req.user._id), name: req.user.name, status, message: note,
+    });
+  } catch (_) { /* sockets not ready */ }
+  res.status(201).json({ checkIn, notified: others.length });
 }));
 
 router.get('/:familyId/check-ins', requireFamily('familyId'), asyncH(async (req, res) => {

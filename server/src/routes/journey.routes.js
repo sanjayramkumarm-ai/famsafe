@@ -60,6 +60,10 @@ router.get('/route', routeLimiter, asyncH(async (req, res) => {
 // ---------- journeys (every query is scoped to the signed-in user) ----------
 router.post('/', startLimiter, asyncH(async (req, res) => send(res, await svc.start(req.user, req.body || {}), 201)));
 router.get('/active', asyncH(async (req, res) => res.json(await svc.active(req.user))));
+router.get('/family/:familyId', asyncH(async (req, res) => {
+  if (!isId(req.params.familyId)) return res.status(400).json({ error: 'Invalid family id' });
+  return send(res, await svc.familyJourneys(req.user, req.params.familyId));
+}));
 router.get('/', asyncH(async (req, res) => res.json(await svc.history(req.user))));
 router.get('/:id', idGuard, asyncH(async (req, res) => send(res, await svc.detail(req.user, req.params.id))));
 
