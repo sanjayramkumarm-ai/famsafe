@@ -5,6 +5,7 @@ import '../../widgets/family_ui.dart';
 import '../trusted/trusted_widgets.dart' show trustedCard;
 import 'create_family_screen.dart';
 import 'family_api.dart';
+import 'family_code_card.dart';
 import 'invite_code_view.dart';
 import 'join_family_screen.dart';
 
@@ -20,6 +21,7 @@ class _FamilyScreenState extends State<FamilyScreen> {
   String? _error;
   Map<String, dynamic>? _family;
   String _role = 'member';
+  String? _familyCode;
   List<Map<String, dynamic>> _members = [];
   List<Map<String, dynamic>> _invitations = [];
 
@@ -47,6 +49,7 @@ class _FamilyScreenState extends State<FamilyScreen> {
       setState(() {
         _family = f is Map ? Map<String, dynamic>.from(f) : null;
         _role = '${d['role'] ?? 'member'}';
+        _familyCode = d['familyCode']?.toString();
         _members = _list(d['members']);
         _invitations = _list(d['invitations']);
         _loading = false;
@@ -252,6 +255,22 @@ class _FamilyScreenState extends State<FamilyScreen> {
     }
   }
 
+  String _ownerName() {
+    final o = _members.where((m) => m['role'] == 'owner').toList();
+    if (o.isEmpty) return 'Unknown';
+    return '${o.first['name']}${o.first['isMe'] == true ? ' (you)' : ''}';
+  }
+
+  Future<void> _setCapacity(int n) =>
+      _run(() => FamilyApi.setCapacity(_familyId, n), success: 'Family capacity set to $n');
+
+  Future<void> _regenerateCode() async {
+    final ok = await _confirm('Generate a new family code?',
+        'The old family code will stop working. People already in the family are not affected.', 'Generate');
+    if (!ok) return;
+    await _run(() => FamilyApi.regenerateCode(_familyId), success: 'New family code created');
+  }
+
   String _roleLabel(String r) => r == 'owner' ? 'Owner' : (r == 'admin' ? 'Admin' : 'Member');
 
   String? _statusOf(Map<String, dynamic> m) {
@@ -407,6 +426,25 @@ class _FamilyScreenState extends State<FamilyScreen> {
               ),
             ]),
           ),
+          const SizedBox(height: 12),
+          FamilyCodeCard(
+            cardColor: cardColor,
+            familyName: '${_family!['name']}',
+            code: _familyCode,
+            ownerName: _ownerName(),
+            canShare: isOwner,
+            onRegenerate: isOwner && !_busy ? _regenerateCode : null,
+          ),
+          const SizedBox(height: 12),
+          CapacityCard(
+            cardColor: cardColor,
+            count: _members.length,
+            max: maxMembers,
+            maxAllowed: (_family!['maxAllowed'] as num?)?.toInt() ?? 10,
+            isOwner: isOwner,
+            busy: _busy,
+            onChange: _setCapacity,
+          ),
           if (isOwner) ...[
             const SizedBox(height: 12),
             _invitationsSection(cardColor),
@@ -456,7 +494,7 @@ class _FamilyScreenState extends State<FamilyScreen> {
           Icon(Icons.lock_outline_rounded, size: 14, color: cs.onSurfaceVariant),
           const SizedBox(width: 6),
           Expanded(
-            child: Text('For security, a code can only be copied or shared when you create it.',
+            child: Text('One-off invitation codes can only be copied when you create them. The family code above is always available.',
                 style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
           ),
         ]),

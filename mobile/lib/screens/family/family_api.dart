@@ -54,6 +54,14 @@ class FamilyApi {
     await ApiService.instance.post('/api/families/$familyId/consent', data: {'shareLocation': value});
   }
 
+  static Future<void> setCapacity(String familyId, int maxMembers) async {
+    await ApiService.instance.post('/api/families/$familyId/capacity', data: {'maxMembers': maxMembers});
+  }
+
+  static Future<void> regenerateCode(String familyId) async {
+    await ApiService.instance.post('/api/families/$familyId/code/regenerate', data: <String, dynamic>{});
+  }
+
   static Future<void> leave(String familyId) async {
     await ApiService.instance.post('/api/families/$familyId/leave', data: <String, dynamic>{});
   }

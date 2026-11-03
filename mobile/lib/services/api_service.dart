@@ -12,8 +12,8 @@ class ApiService {
   Dio _build() {
     final d = Dio(BaseOptions(
       baseUrl: AppConfig.apiBaseUrl,
-      connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 15),
+      connectTimeout: const Duration(seconds: 70),
+      receiveTimeout: const Duration(seconds: 70),
       validateStatus: (_) => true,
     ));
 
@@ -47,25 +47,34 @@ class ApiService {
     return d;
   }
 
+  /// True when a new access token was saved. Tokens are deleted ONLY when the server itself
+  /// rejects the refresh token (401/403). Timeouts, no internet and 5xx keep the session.
   Future<bool> refreshToken() async {
     final refresh = await _storage.read(key: 'refreshToken');
     if (refresh == null) return false;
     try {
-      final res = await Dio(BaseOptions(baseUrl: AppConfig.apiBaseUrl))
-          .post('/api/auth/refresh', data: {'refreshToken': refresh});
-      if (res.statusCode == 200 && res.data['accessToken'] != null) {
-        await _storage.write(key: 'accessToken', value: res.data['accessToken'] as String);
-        if (res.data['refreshToken'] != null) {
-          await _storage.write(key: 'refreshToken', value: res.data['refreshToken'] as String);
+      final res = await Dio(BaseOptions(
+        baseUrl: AppConfig.apiBaseUrl,
+        connectTimeout: const Duration(seconds: 70),
+        receiveTimeout: const Duration(seconds: 70),
+        validateStatus: (_) => true,
+      )).post('/api/auth/refresh', data: {'refreshToken': refresh});
+      final code = res.statusCode ?? 0;
+      final data = res.data;
+      if (code == 200 && data is Map && data['accessToken'] != null) {
+        await _storage.write(key: 'accessToken', value: data['accessToken'] as String);
+        if (data['refreshToken'] != null) {
+          await _storage.write(key: 'refreshToken', value: data['refreshToken'] as String);
         }
         return true;
       }
+      if (code == 401 || code == 403) {
+        await _storage.delete(key: 'accessToken');
+        await _storage.delete(key: 'refreshToken');
+      }
     } catch (_) {}
-    await _storage.delete(key: 'accessToken');
-    await _storage.delete(key: 'refreshToken');
     return false;
   }
-
   Future<Map<String, dynamic>> post(String path, {Object? data}) =>
       _send(() => dio.post(path, data: data));
 

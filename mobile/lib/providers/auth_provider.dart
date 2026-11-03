@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../services/api_service.dart';
@@ -10,6 +11,7 @@ class User {
         name: j['name'].toString(),
         email: j['email'].toString(),
       );
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'email': email};
 }
 
 class AuthProvider extends ChangeNotifier {
@@ -17,17 +19,73 @@ class AuthProvider extends ChangeNotifier {
   User? user;
   bool isBootstrapping = true;
 
-  Future<void> bootstrap() async {
-    final token = await _storage.read(key: 'accessToken');
-    if (token != null) {
-      try {
-        user = await _loadProfile();
-      } catch (_) {
-        await logout();
-      }
+  Future<String?> _read(String key) async {
+    try {
+      return await _storage.read(key: key);
+    } catch (_) {
+      return null;
     }
-    isBootstrapping = false;
-    notifyListeners();
+  }
+
+  Future<void> _cacheUser(User u) async {
+    try {
+      await _storage.write(key: 'cachedUser', value: jsonEncode(u.toJson()));
+    } catch (_) {}
+  }
+
+  Future<User?> _cachedUser() async {
+    final raw = await _read('cachedUser');
+    if (raw == null) return null;
+    try {
+      return User.fromJson(Map<String, dynamic>.from(jsonDecode(raw) as Map));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _clearLocal() async {
+    for (final k in ['accessToken', 'refreshToken', 'cachedUser']) {
+      try {
+        await _storage.delete(key: k);
+      } catch (_) {}
+    }
+    user = null;
+  }
+
+  /// Restores the saved session. The user is signed out ONLY when the server rejects the
+  /// refresh token. No internet, timeouts and server cold starts keep the session.
+  Future<void> bootstrap() async {
+    try {
+      final refresh = await _read('refreshToken');
+      final access = await _read('accessToken');
+      if (refresh == null && access == null) return;
+
+      // Go straight to the app with the saved user, then verify in the background.
+      user = await _cachedUser();
+      if (user != null) {
+        isBootstrapping = false;
+        notifyListeners();
+      }
+
+      for (var attempt = 0; attempt < 3; attempt++) {
+        try {
+          final fresh = await _loadProfile();
+          user = fresh;
+          await _cacheUser(fresh);
+          break;
+        } on ApiException catch (e) {
+          if (e.statusCode == 401 || e.statusCode == 403) {
+            // ApiService already removed the tokens if the server rejected them.
+            if (await _read('refreshToken') == null) await _clearLocal();
+            break;
+          }
+        } catch (_) {}
+        await Future.delayed(const Duration(seconds: 3));
+      }
+    } finally {
+      isBootstrapping = false;
+      notifyListeners();
+    }
   }
 
   Future<User> _loadProfile() async {
@@ -65,6 +123,7 @@ class AuthProvider extends ChangeNotifier {
     await _storage.write(key: 'accessToken', value: res['accessToken'] as String);
     await _storage.write(key: 'refreshToken', value: res['refreshToken'] as String);
     user = User.fromJson(Map<String, dynamic>.from(res['user']));
+    await _cacheUser(user!);
     notifyListeners();
   }
 
@@ -72,6 +131,7 @@ class AuthProvider extends ChangeNotifier {
     final u = user;
     if (u == null) return;
     user = User(id: u.id, name: name, email: u.email);
+    _cacheUser(user!);
     notifyListeners();
   }
 
@@ -80,13 +140,12 @@ class AuthProvider extends ChangeNotifier {
     await _storage.write(key: 'refreshToken', value: refresh);
   }
 
+  /// The only action that ends the session on purpose.
   Future<void> logout() async {
     try {
       await ApiService.instance.post('/api/auth/logout');
     } catch (_) {}
-    await _storage.delete(key: 'accessToken');
-    await _storage.delete(key: 'refreshToken');
-    user = null;
+    await _clearLocal();
     notifyListeners();
   }
 }

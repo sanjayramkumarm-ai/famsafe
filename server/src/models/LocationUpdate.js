@@ -7,7 +7,10 @@ const locationUpdateSchema = new mongoose.Schema({
   latitude: { type: Number, required: true, min: -90, max: 90 },
   longitude: { type: Number, required: true, min: -180, max: 180 },
   accuracy: { type: Number, default: null }, // meters
-  recordedAt: { type: Date, default: Date.now },
+  altitude: { type: Number, default: null },
+  speed: { type: Number, default: null },    // m/s
+  heading: { type: Number, default: null },  // degrees
+  recordedAt: { type: Date, default: Date.now }, // when the phone took the GPS fix
   expiresAt: {
     type: Date,
     required: true,
