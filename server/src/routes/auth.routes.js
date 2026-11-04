@@ -49,6 +49,54 @@ router.post('/login', authLimiter, asyncH(async (req, res) => {
   res.json({ user: user.toPublic(), accessToken, refreshToken });
 }));
 
+// Sign in / sign up with Google. The app sends a Firebase ID token; the server verifies it.
+let firebaseAdminLib = null;
+function getFirebaseAdmin() {
+  try {
+    const admin = require('firebase-admin');
+    if (!firebaseAdminLib) {
+      const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
+      if (!raw) return null;
+      admin.initializeApp({ credential: admin.credential.cert(JSON.parse(raw)) });
+      firebaseAdminLib = admin;
+    }
+    return firebaseAdminLib;
+  } catch (e) {
+    console.error('Firebase admin init failed:', e.message);
+    return null;
+  }
+}
+
+router.post('/google', authLimiter, asyncH(async (req, res) => {
+  const { idToken } = req.body || {};
+  if (!idToken || typeof idToken !== 'string') return res.status(400).json({ error: 'Google token required' });
+  const admin = getFirebaseAdmin();
+  if (!admin) return res.status(503).json({ error: 'Google sign-in is not configured on the server' });
+  let decoded;
+  try { decoded = await admin.auth().verifyIdToken(idToken); }
+  catch { return res.status(401).json({ error: 'Google sign-in could not be verified' }); }
+  if (!decoded.firebase || decoded.firebase.sign_in_provider !== 'google.com' || !decoded.email || decoded.email_verified !== true) {
+    return res.status(401).json({ error: 'Google account email is not verified' });
+  }
+  const email = String(decoded.email).toLowerCase();
+  const googleId = decoded.uid;
+  let user = (await User.findOne({ googleId })) || (await User.findOne({ email }));
+  if (user && user.accountStatus !== 'active') return res.status(401).json({ error: 'Account unavailable' });
+  let created = false;
+  if (!user) {
+    const name = String(decoded.name || email.split('@')[0]).trim().slice(0, 60) || 'FamSafe user';
+    user = new User({ name, email, googleId });
+    created = true;
+  } else if (!user.googleId) {
+    user.googleId = googleId;
+  }
+  const accessToken = signAccess(user._id);
+  const refreshToken = signRefresh(user._id);
+  await user.setRefreshToken(refreshToken);
+  await user.save();
+  res.status(created ? 201 : 200).json({ user: user.toPublic(), accessToken, refreshToken });
+}));
+
 router.post('/refresh', asyncH(async (req, res) => {
   const { refreshToken } = req.body || {};
   if (!refreshToken) return res.status(401).json({ error: 'Refresh token required' });
