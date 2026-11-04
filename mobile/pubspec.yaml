@@ -1,7 +1,7 @@
 name: famsafe
 description: FamSafe - Family Safety & Live Location Tracking
 publish_to: none
-version: 1.0.1+2
+version: 1.0.5+6
 
 environment:
   sdk: ">=3.3.0 <4.0.0"

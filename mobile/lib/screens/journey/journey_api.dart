@@ -107,10 +107,10 @@ class JourneyInfo {
     required this.sharingEnabled, required this.arrivalRadiusMeters, required this.graceMinutes,
     this.startLat, this.startLng, this.destLat, this.destLng, this.endedAt, this.lastCheckInAt,
     this.overdueNotifiedAt, this.shareUntil, this.routeDistanceM, this.routeDurationS,
-    this.lastLat, this.lastLng, this.lastAccuracy, this.lastRecordedAt,
+    this.lastLat, this.lastLng, this.lastAccuracy, this.lastRecordedAt, this.shareWithFamily = false,
   });
   final String id, code, title, status, startName, destName;
-  final bool open, sharingEnabled;
+  final bool open, sharingEnabled, shareWithFamily;
   final int arrivalRadiusMeters, graceMinutes;
   final DateTime startedAt, expectedArrival;
   final DateTime? endedAt, lastCheckInAt, overdueNotifiedAt, shareUntil, lastRecordedAt;
@@ -137,6 +137,7 @@ class JourneyInfo {
       startedAt: _d(j['startedAt']) ?? DateTime.now(),
       expectedArrival: _d(j['expectedArrival']) ?? DateTime.now(),
       sharingEnabled: j['sharingEnabled'] == true,
+      shareWithFamily: j['shareWithFamily'] == true,
       arrivalRadiusMeters: (j['arrivalRadiusMeters'] as num?)?.toInt() ?? 150,
       graceMinutes: (j['graceMinutes'] as num?)?.toInt() ?? 15,
       startLat: _n(s['latitude']),
@@ -197,6 +198,12 @@ class StartResult {
   final List<StartRow> results;
 }
 
+class FamilyJourney {
+  FamilyJourney({required this.userId, required this.name, required this.info});
+  final String userId, name;
+  final JourneyInfo info;
+}
+
 class LocAck {
   LocAck(this.distanceM, this.within);
   final double? distanceM;
@@ -248,6 +255,13 @@ class JourneyApi {
       _list(r['shareLinks']).map((l) => StartLink('${l['name']}', l['url']?.toString())).toList(),
       _list(r['results']).map((x) => StartRow('${x['name']}', '${x['status']}')).toList(),
     );
+  }
+
+  static Future<List<FamilyJourney>> familyActive(String familyId) async {
+    final r = await _api.get('$_b/family/$familyId');
+    return _list(r['journeys'])
+        .map((j) => FamilyJourney(userId: '${j['userId']}', name: '${j['name']}', info: JourneyInfo.fromJson(j)))
+        .toList();
   }
 
   static Future<JourneyDetail?> active() async {

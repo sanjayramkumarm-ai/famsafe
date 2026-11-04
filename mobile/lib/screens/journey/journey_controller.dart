@@ -104,8 +104,8 @@ class JourneyController extends ChangeNotifier {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       return AndroidSettings(
         accuracy: LocationAccuracy.high,
-        distanceFilter: 10,
-        intervalDuration: const Duration(seconds: 15),
+        distanceFilter: 5,
+        intervalDuration: const Duration(seconds: 5),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'FamSafe: journey in progress',
           notificationText: 'Your location is shared with the contacts you chose until the journey ends.',
@@ -169,7 +169,7 @@ class JourneyController extends ChangeNotifier {
     final dest = i.destPoint;
     if (dest != null) straightM = Geolocator.distanceBetween(p.latitude, p.longitude, dest.latitude, dest.longitude);
     _checkArrival(p, i);
-    if (DateTime.now().difference(_lastPost) < const Duration(seconds: 15) || _sending) {
+    if (DateTime.now().difference(_lastPost) < const Duration(seconds: 6) || _sending) {
       notifyListeners();
       return;
     }
@@ -242,7 +242,7 @@ class JourneyController extends ChangeNotifier {
     _tick += 1;
     notifyListeners(); // keeps countdowns and the overdue prompt current
     if (_tick % 3 == 0) await refresh();
-    if (_tick % 6 == 0) await _heartbeat();
+    if (_tick % 3 == 0) await _heartbeat();
     if (_tick % 15 == 0) await loadRoute();
   }
 
@@ -250,7 +250,7 @@ class JourneyController extends ChangeNotifier {
   Future<void> _heartbeat() async {
     final i = info;
     if (i == null || _sending) return;
-    if (lastSent != null && DateTime.now().difference(lastSent!) < const Duration(seconds: 110)) return;
+    if (lastSent != null && DateTime.now().difference(lastSent!) < const Duration(seconds: 50)) return;
     try {
       final p = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 10)),

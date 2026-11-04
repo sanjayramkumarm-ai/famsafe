@@ -19,17 +19,26 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  bool _sharing = false;
-  bool _loadingSharing = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadSharing();
-  }
+  String? _busy; // check-in being sent
+  String? _sent; // check-in just sent (shows a tick)
 
   void _snack(String m) {
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m), behavior: SnackBarBehavior.floating));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(m), behavior: SnackBarBehavior.floating));
+  }
+
+  Future<void> _info(String title, String body) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+      ),
+    );
   }
 
   Future<String?> _familyId() async {
@@ -38,52 +47,75 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return f is Map ? (f['id'] ?? f['_id'])?.toString() : null;
   }
 
-  Future<void> _loadSharing() async {
-    try {
-      final res = await ApiService.instance.get('/api/locations/sharing');
-      if (mounted) setState(() => _sharing = res['share']?['sharingEnabled'] == true);
-    } catch (_) {}
-    if (mounted) setState(() => _loadingSharing = false);
-  }
-
-  Future<void> _toggleSharing(bool value) async {
-    try {
-      final fid = await _familyId();
-      if (fid == null) {
-        _snack('Join or create a family first.');
+  Future<void> _checkIn(String status, String label) async {
+    if (_busy != null) return;
+    if (status == 'need_help') {
+      final r = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Tell your family you need help?'),
+          content: const Text('This sends a message to your family. In a real emergency, use SOS so your trusted contacts are alerted too.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(ctx, 'sos'), child: const Text('Open SOS')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, 'send'), child: const Text('Send')),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (r == 'sos') {
+        Navigator.pushNamed(context, '/sos');
         return;
       }
-      await ApiService.instance.patch('/api/locations/sharing', data: {'familyId': fid, 'sharingEnabled': value});
-      if (mounted) setState(() => _sharing = value);
-    } catch (e) {
-      _snack(e is ApiException ? e.message : 'Could not update sharing.');
+      if (r != 'send') return;
     }
-  }
-
-  Future<void> _checkIn(String status) async {
+    setState(() {
+      _busy = status;
+      _sent = null;
+    });
     try {
       final fid = await _familyId();
       if (fid == null) {
-        _snack('Join or create a family first.');
+        await _info('Join or create a family first', 'Check-ins are shared with your family. Open the Family tab to create or join one.');
         return;
       }
-      await ApiService.instance.post('/api/notifications/$fid/check-in', data: {'status': status});
-      _snack('Status shared with your family.');
+      final r = await ApiService.instance.post('/api/notifications/$fid/check-in', data: {'status': status});
+      final n = (r['notified'] as num?)?.toInt() ?? 0;
+      if (!mounted) return;
+      setState(() => _sent = status);
+      _snack(n > 0
+          ? '"$label" sent to $n family member${n == 1 ? '' : 's'}.'
+          : 'Saved. You are the only member of your family so far.');
+      Future.delayed(const Duration(seconds: 3), () {
+        if (mounted && _sent == status) setState(() => _sent = null);
+      });
     } catch (e) {
-      _snack(e is ApiException ? e.message : 'Could not share your status.');
+      await _info('Could not send your status', e is ApiException ? e.message : 'Please check your connection and try again.');
+    } finally {
+      if (mounted) setState(() => _busy = null);
     }
   }
 
   void _open(Widget page) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
 
-  Widget _chk(IconData icon, Color color, String label, String status) => Expanded(
-        child: OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
-          onPressed: () => _checkIn(status),
-          icon: Icon(icon, color: color, size: 20),
-          label: Text(label),
-        ),
-      );
+  Widget _chk(IconData icon, Color color, String label, String status) {
+    final busy = _busy == status;
+    final sent = _sent == status;
+    return Expanded(
+      child: OutlinedButton(
+        style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
+        onPressed: _busy != null ? null : () => _checkIn(status, label),
+        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          if (busy)
+            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+          else
+            Icon(sent ? Icons.check_circle : icon, color: sent ? Colors.green : color, size: 20),
+          const SizedBox(width: 8),
+          Flexible(child: Text(sent ? 'Sent' : label, overflow: TextOverflow.ellipsis)),
+        ]),
+      ),
+    );
+  }
 
   Widget _navRow(IconData icon, Color? color, String label, VoidCallback onTap) => OutlinedButton(
         style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16)),
@@ -142,6 +174,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         const SizedBox(width: 8),
                         Text('Quick Check-in', style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
                       ]),
+                      const SizedBox(height: 4),
+                      Text('Tap to tell your family how you are. They see it in their Alerts tab.', style: tt.bodySmall),
                       const SizedBox(height: 12),
                       Row(children: [
                         _chk(Icons.verified_user, Colors.green, 'I am safe', 'safe'),

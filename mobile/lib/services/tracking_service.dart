@@ -14,6 +14,7 @@ class TrackingService with WidgetsBindingObserver {
 
   final ValueNotifier<TrackState> stateN = ValueNotifier(TrackState.off);
   final ValueNotifier<Position?> last = ValueNotifier(null);
+  final ValueNotifier<DateTime?> lastUpload = ValueNotifier(null);
   TrackState get state => stateN.value;
 
   String? _familyId;
@@ -46,10 +47,10 @@ class TrackingService with WidgetsBindingObserver {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       return AndroidSettings(
         accuracy: LocationAccuracy.best,
-        distanceFilter: 5,
-        intervalDuration: const Duration(seconds: 4),
+        distanceFilter: 0,
+        intervalDuration: const Duration(seconds: 5),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
-          notificationTitle: 'FamSafe is sharing your location',
+          notificationTitle: 'FamSafe - Sharing your live location',
           notificationText: 'Your family can see your live location. Open FamSafe and switch Sharing off to stop.',
           notificationChannelName: 'Location sharing',
           enableWakeLock: true,
@@ -184,6 +185,7 @@ class TrackingService with WidgetsBindingObserver {
             await ApiService.instance.post('/api/locations/batch', data: {'points': batch});
           }
           _queue.removeRange(0, batch.length.clamp(0, _queue.length));
+          lastUpload.value = DateTime.now();
           if (_familyId != null) _set(TrackState.live);
         } on ApiException catch (e) {
           if (e.statusCode == 403) { // sharing switched off elsewhere, or no longer a member

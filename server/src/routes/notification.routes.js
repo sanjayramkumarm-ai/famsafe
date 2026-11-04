@@ -56,4 +56,14 @@ router.get('/:familyId/check-ins', requireFamily('familyId'), asyncH(async (req,
   res.json({ checkIns });
 }));
 
+// Delete one of my own alerts (the user can only delete their own).
+const isObjId = (v) => /^[a-f0-9]{24}$/i.test(String(v));
+const deleteMine = asyncH(async (req, res) => {
+  if (!isObjId(req.params.id)) return res.status(400).json({ error: 'Invalid notification id' });
+  await Notification.deleteOne({ _id: req.params.id, recipientId: req.user._id });
+  res.json({ ok: true });
+});
+router.post('/:id/delete', deleteMine);
+router.delete('/:id', deleteMine);
+
 module.exports = router;

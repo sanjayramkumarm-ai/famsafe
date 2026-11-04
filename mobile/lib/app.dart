@@ -12,7 +12,7 @@ class FamSafeApp extends StatelessWidget {
   const FamSafeApp({super.key});
 
   ThemeData _blackTheme() {
-    final base = ColorScheme.fromSeed(seedColor: const Color(0xFF7C4DFF), brightness: Brightness.dark);
+    final base = ColorScheme.fromSeed(seedColor: const Color(0xFF9E9E9E), brightness: Brightness.dark);
     final scheme = base.copyWith(
       surface: Colors.black,
       surfaceContainerLowest: Colors.black,
@@ -20,7 +20,7 @@ class FamSafeApp extends StatelessWidget {
       surfaceContainer: const Color(0xFF14141C),
       surfaceContainerHigh: const Color(0xFF1A1A24),
       surfaceContainerHighest: const Color(0xFF20202C),
-      secondary: const Color(0xFF26A69A),
+      secondary: const Color(0xFF26A69A), primary: Colors.white, onPrimary: Colors.black, primaryContainer: const Color(0xFF2C2C2C), onPrimaryContainer: Colors.white, secondaryContainer: const Color(0xFF2C2C2C), onSecondaryContainer: Colors.white, surfaceTint: Colors.transparent,
     );
     return ThemeData(
       useMaterial3: true,
@@ -46,15 +46,15 @@ class FamSafeApp extends StatelessWidget {
   }
 
   ThemeData _lightTheme() {
-    final base = ColorScheme.fromSeed(seedColor: const Color(0xFF7C4DFF), brightness: Brightness.light);
+    final base = ColorScheme.fromSeed(seedColor: const Color(0xFF9E9E9E), brightness: Brightness.light);
     final scheme = base.copyWith(
       surface: Colors.white,
       surfaceContainerLowest: Colors.white,
-      surfaceContainerLow: const Color(0xFFF7F5FC),
-      surfaceContainer: const Color(0xFFF1EEF8),
-      surfaceContainerHigh: const Color(0xFFEBE7F5),
-      surfaceContainerHighest: const Color(0xFFE5E0F0),
-      secondary: const Color(0xFF26A69A),
+      surfaceContainerLow: const Color(0xFFF6F6F6),
+      surfaceContainer: const Color(0xFFF0F0F0),
+      surfaceContainerHigh: const Color(0xFFEAEAEA),
+      surfaceContainerHighest: const Color(0xFFE3E3E3),
+      secondary: const Color(0xFF26A69A), primary: Colors.black, onPrimary: Colors.white, primaryContainer: const Color(0xFFE0E0E0), onPrimaryContainer: Colors.black, secondaryContainer: const Color(0xFFE0E0E0), onSecondaryContainer: Colors.black, surfaceTint: Colors.transparent,
     );
     return ThemeData(
       useMaterial3: true,
@@ -64,7 +64,7 @@ class FamSafeApp extends StatelessWidget {
       appBarTheme: const AppBarTheme(backgroundColor: Colors.white, surfaceTintColor: Colors.transparent),
       navigationBarTheme: const NavigationBarThemeData(backgroundColor: Colors.white, surfaceTintColor: Colors.transparent),
       cardTheme: CardThemeData(
-        color: const Color(0xFFF1EEF8),
+        color: const Color(0xFFF0F0F0),
         elevation: 0,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       ),

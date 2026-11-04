@@ -47,3 +47,5 @@ inspect_phase5.txt
 inspect*.txt
 family_screen_real.txt
 mobile_backup/
+
+*.bak*

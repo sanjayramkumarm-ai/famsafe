@@ -33,7 +33,7 @@ class FamilyHeader extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [kViolet.withValues(alpha: 0.55), const Color(0xFF1B1530)],
+          colors: [kViolet.withValues(alpha: 0.55), const Color(0xFF14141C)],
         ),
         border: Border.all(color: kViolet.withValues(alpha: 0.35)),
       ),

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 Color famAvatarColor(String name) {
   const colors = [
-    Color(0xFF7C4DFF), Color(0xFF26A69A), Color(0xFFEF6C00),
+    Color(0xFF9E9E9E), Color(0xFF26A69A), Color(0xFFEF6C00),
     Color(0xFF1E88E5), Color(0xFFD81B60), Color(0xFF43A047),
   ];
   var h = 0;
@@ -77,7 +77,7 @@ class FamHeader extends StatelessWidget {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF6A43E0), Color(0xFF2E1A6B)],
+          colors: [Color(0xFF3A3A3A), Color(0xFF1A1A22)],
         ),
       ),
       child: Column(children: [

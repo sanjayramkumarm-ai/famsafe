@@ -114,7 +114,28 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
     _svcSub = Geolocator.getServiceStatusStream().listen(_onServiceStatus);
     // Keep other members fresh without tapping anything.
     _poll = Timer.periodic(const Duration(seconds: 20), (_) => _refreshLocations());
-    if (_familyId != null && _serverConsent && _autoShare) await _applySharing(true, auto: true);
+    if (_familyId != null && _autoShare) await _autoStartSharing();
+  }
+
+  // First time on this phone: ask for location permission and switch live sharing on.
+  Future<void> _autoStartSharing() async {
+    if (!mounted || _familyId == null || _sharing) return;
+    String uid = '';
+    try { uid = context.read<AuthProvider>().user?.id ?? ''; } catch (_) {}
+    final key = 'first_share_$uid';
+    bool first = false;
+    try { first = await _store.read(key: key) == null; } catch (_) {}
+    if (!_serverConsent && !first) return; // the user switched sharing off on purpose
+    final perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied || perm == LocationPermission.unableToDetermine) {
+      if (!mounted) return;
+      final ok = await _locationService.requestPermission(context);
+      if (!ok) return;
+    }
+    await _applySharing(true, auto: true);
+    if (_sharing) {
+      try { await _store.write(key: key, value: '1'); } catch (_) {}
+    }
   }
 
   Future<void> _onServiceStatus(ServiceStatus s) async {
@@ -712,7 +733,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
   Future<void> _afterFamilyChange() async {
     await _loadFamily();
     _connectLive();
-    if (_familyId != null && _serverConsent && _autoShare) _applySharing(true, auto: true);
+    if (_familyId != null && _autoShare) _autoStartSharing();
   }
 
   Widget _noFamily(BuildContext context) => FamilyOnboarding(

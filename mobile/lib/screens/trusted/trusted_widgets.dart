@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'trusted_api.dart';
 
-const kViolet = Color(0xFF7C4DFF);
-const kIndigo = Color(0xFF3F51B5);
+const kViolet = Color(0xFF9E9E9E);
+const kIndigo = Color(0xFF757575);
 const _kNavyBg = Color(0xFF000000);
 const _kNavyCard = Color(0xFF14141C);
 

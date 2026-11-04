@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:permission_handler/permission_handler.dart';
+import '../../services/tracking_service.dart';
 import '../family/family_api.dart';
 import '../trusted/trusted_widgets.dart';
 import 'contact_actions.dart';
@@ -14,6 +16,7 @@ class LocationPermissionsScreen extends StatefulWidget {
 class _LocationPermissionsScreenState extends State<LocationPermissionsScreen> with WidgetsBindingObserver {
   bool _serviceOn = true;
   LocationPermission? _perm;
+  bool _battOk = false;
 
   bool _familyLoaded = false;
   bool _busy = false;
@@ -43,7 +46,9 @@ class _LocationPermissionsScreenState extends State<LocationPermissionsScreen> w
     try {
       final s = await Geolocator.isLocationServiceEnabled();
       final p = await Geolocator.checkPermission();
-      if (mounted) setState(() { _serviceOn = s; _perm = p; });
+      bool b = false;
+      try { b = await Permission.ignoreBatteryOptimizations.isGranted; } catch (_) {}
+      if (mounted) setState(() { _serviceOn = s; _perm = p; _battOk = b; });
     } catch (_) {}
   }
 
@@ -96,6 +101,19 @@ class _LocationPermissionsScreenState extends State<LocationPermissionsScreen> w
       } else {
         await Geolocator.requestPermission();
       }
+    } catch (_) {}
+    await _check();
+  }
+
+  Future<void> _fixBattery() async {
+    try { await Permission.ignoreBatteryOptimizations.request(); } catch (_) {}
+    await _check();
+  }
+
+  Future<void> _fixAlways() async {
+    try {
+      final r = await Permission.locationAlways.request();
+      if (!r.isGranted) await Geolocator.openAppSettings();
     } catch (_) {}
     await _check();
   }
@@ -174,6 +192,26 @@ class _LocationPermissionsScreenState extends State<LocationPermissionsScreen> w
                 onTap: _openAppSettings,
               ),
               SettingsTile(icon: Icons.share_location_outlined, title: 'Currently sharing', subtitle: _sharingNow),
+              SettingsTile(
+                icon: Icons.my_location,
+                title: 'Allow all the time',
+                subtitle: _perm == LocationPermission.always ? 'On' : 'Off. Tap to allow so sharing continues in the background',
+                onTap: _perm == LocationPermission.always ? null : _fixAlways,
+              ),
+              SettingsTile(
+                icon: Icons.battery_charging_full,
+                title: 'Battery: no restrictions',
+                subtitle: _battOk ? 'On' : 'Off. Tap to allow so Android does not stop sharing',
+                onTap: _battOk ? null : _fixBattery,
+              ),
+              ValueListenableBuilder<DateTime?>(
+                valueListenable: TrackingService.instance.lastUpload,
+                builder: (context, t, _) => SettingsTile(
+                  icon: Icons.cloud_upload_outlined,
+                  title: 'Last location sent to server',
+                  subtitle: t == null ? 'Nothing sent since the app opened' : TimeOfDay.fromDateTime(t).format(context),
+                ),
+              ),
             ]),
 
             Padding(
@@ -212,6 +250,7 @@ class _LocationPermissionsScreenState extends State<LocationPermissionsScreen> w
             const InfoRow(Icons.my_location, 'Precise location', 'Used to show where you are and to include it in SOS alerts.'),
             const InfoRow(Icons.group_outlined, 'Shared only by choice', 'Your location is shared only when you turn sharing on, start a journey or send an SOS.'),
             const InfoRow(Icons.battery_5_bar, 'Battery', 'While sharing is on, a notification stays visible and GPS runs in the background. Turn sharing off to stop it.'),
+            const InfoRow(Icons.phone_android, 'Xiaomi, Redmi, Oppo, Vivo, Samsung', 'Open phone Settings > Apps > FamSafe. Turn on Autostart, set Battery saver to No restrictions, and lock FamSafe in the recent apps list. Without this the phone can stop sharing even though the notification was showing.'),
             const SizedBox(height: 24),
           ]),
         ),

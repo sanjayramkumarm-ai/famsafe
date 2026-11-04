@@ -217,6 +217,15 @@ class _JourneyActiveViewState extends State<JourneyActiveView> {
                 padding: const EdgeInsets.all(14),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('Location and sharing', style: tt.titleSmall),
+                  if (i.shareWithFamily)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: Row(children: [
+                        Icon(Icons.family_restroom_rounded, size: 18, color: _kGreen),
+                        SizedBox(width: 8),
+                        Expanded(child: Text('Your family gets a message when you start, arrive or are late.')),
+                      ]),
+                    ),
                   const SizedBox(height: 6),
                   Text(lastAt == null ? 'Latest update: none yet' : 'Latest update: ${_t.format(lastAt)}${acc != null ? '  \u00b7  accuracy about ${acc.round()} m' : ''}'),
                   const SizedBox(height: 4),

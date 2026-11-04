@@ -4,6 +4,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import '../../services/device_location.dart';
+import '../family/family_api.dart' show FamilyApi;
 import '../trusted/trusted_api.dart';
 import '../trusted/trusted_contacts_screen.dart';
 import '../trusted/trusted_widgets.dart';
@@ -60,6 +61,9 @@ class _JourneyScreenState extends State<JourneyScreen> {
 
   List<JourneyInfo> _history = [];
   bool _starting = false;
+  bool _shareFamily = true;
+  bool _inFamily = false;
+  String? _familyName;
   String? _error;
   JPhase? _lastPhase;
 
@@ -69,6 +73,7 @@ class _JourneyScreenState extends State<JourneyScreen> {
     _lastPhase = c.phase;
     c.addListener(_onC);
     _locate();
+    _loadFamily();
     _loadContacts();
     _loadHistory();
   }
@@ -282,11 +287,15 @@ class _JourneyScreenState extends State<JourneyScreen> {
               const Text('FamSafe will use your phone GPS while this journey is active and keep your latest position on the server.'),
               const SizedBox(height: 8),
               Text(names.isEmpty
-                  ? 'No trusted contacts are selected, so nobody else will see this journey.'
+                  ? (_inFamily && _shareFamily ? 'No trusted contacts are selected.' : 'No trusted contacts are selected, so nobody else will see this journey.')
                   : 'These contacts get a text message and a temporary link showing your destination, start, latest location, expected arrival and status: ${names.join(', ')}.'),
               const SizedBox(height: 8),
               const Text('Sharing stops and links stop working when you end or cancel the journey. You can stop sharing at any time.'),
               const SizedBox(height: 8),
+              if (_inFamily && _shareFamily) ...[
+                Text('Your family ($_familyName) will get a message when you start, arrive or are late. They cannot see your position on the map.'),
+                const SizedBox(height: 8),
+              ],
               const Text('On Android a notification stays visible while tracking. On the web, tracking only works while this tab stays open.'),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
@@ -330,6 +339,7 @@ class _JourneyScreenState extends State<JourneyScreen> {
       'expectedArrival': _arrival!.toUtc().toIso8601String(),
       'contactIds': _picked.toList(),
       'consent': true,
+      'shareWithFamily': _inFamily && _shareFamily,
       'routeDistanceM': route?.distanceM,
       'routeDurationS': route?.durationS,
     }, route: route?.points ?? const []);
@@ -369,158 +379,261 @@ class _JourneyScreenState extends State<JourneyScreen> {
     );
   }
 
+  Future<void> _loadFamily() async {
+    try {
+      final d = await FamilyApi.mine();
+      final f = d['family'];
+      if (!mounted) return;
+      setState(() {
+        _inFamily = f is Map;
+        _familyName = f is Map ? '${f['name']}' : null;
+      });
+    } catch (_) {}
+  }
+
+  Widget _section(IconData icon, String title, Widget child, {Widget? trailing}) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Card(
+      color: trustedCard(context),
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(color: cs.primary.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(10)),
+              child: Icon(icon, size: 19, color: cs.primary),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(title, style: tt.titleSmall?.copyWith(fontWeight: FontWeight.bold))),
+            if (trailing != null) trailing,
+          ]),
+          const SizedBox(height: 12),
+          child,
+        ]),
+      ),
+    );
+  }
+
+  Widget _stat(IconData icon, String label, String value) {
+    final cs = Theme.of(context).colorScheme;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: cs.surfaceContainerHigh, borderRadius: BorderRadius.circular(12)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, size: 18, color: cs.primary),
+          const SizedBox(height: 6),
+          Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          Text(label, style: Theme.of(context).textTheme.bodySmall),
+        ]),
+      ),
+    );
+  }
+
   Widget _planner() {
     final p = _loc?.position;
     final me = p == null ? null : LatLng(p.latitude, p.longitude);
+    final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
+    final busy = _starting || c.phase == JPhase.starting;
+    final famOn = _inFamily && _shareFamily;
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         if (c.endedSummary != null)
           InfoBanner(c.endedSummary!, const Color(0xFF2E9E6B), Icons.check_circle_outline,
               actions: [TextButton(onPressed: c.clearEnded, child: const Text('Dismiss'))]),
         if (c.error != null) InfoBanner(c.error!, _kRed, Icons.error_outline),
         if (_error != null) InfoBanner(_error!, _kRed, Icons.error_outline),
-        TextField(
-          controller: _title,
-          maxLength: 60,
-          decoration: const InputDecoration(labelText: 'Journey title (optional)', border: OutlineInputBorder(), prefixIcon: Icon(Icons.label_outline)),
+        Container(
+          margin: const EdgeInsets.only(bottom: 14),
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [cs.primary.withValues(alpha: 0.35), cs.secondary.withValues(alpha: 0.2)],
+            ),
+            border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+          ),
+          child: Row(children: [
+            Icon(Icons.alt_route_rounded, size: 38, color: cs.primary),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Plan a safe journey', style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 2),
+                Text('Your family gets a message when you start and arrive, and is told if you do not arrive.', style: tt.bodySmall),
+              ]),
+            ),
+          ]),
         ),
-        const SizedBox(height: 4),
-        _locationCard(p),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _q,
-          onChanged: _onQuery,
-          decoration: InputDecoration(
-            labelText: 'Where are you going?',
-            border: const OutlineInputBorder(),
-            prefixIcon: const Icon(Icons.search),
-            suffixIcon: _searching
-                ? const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)))
-                : (_q.text.isNotEmpty ? IconButton(tooltip: 'Change destination', icon: const Icon(Icons.close), onPressed: _clearDest) : null),
+        _section(Icons.my_location_rounded, 'Starting point', _locationBody(p),
+            trailing: IconButton(visualDensity: VisualDensity.compact, tooltip: 'Refresh location', onPressed: _locate, icon: const Icon(Icons.refresh_rounded))),
+        _section(Icons.flag_rounded, 'Destination', _destinationBody(tt)),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: JourneyMap(
+            me: me,
+            dest: _dest?.point,
+            routes: _routes.map((r) => r.points).toList(),
+            selected: _sel,
+            height: 240,
+            fitKey: '${_dest?.id}|$_sel|${_routes.length}|${me != null}',
           ),
         ),
-        if (_searchError != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: InfoBanner(_searchError!, _kRed, Icons.cloud_off,
-                actions: [TextButton(onPressed: () => _search(_q.text.trim()), child: const Text('Try again'))]),
+        _section(Icons.route_rounded, 'Route', _routeBody(tt)),
+        _section(Icons.schedule_rounded, 'Expected arrival', _arrivalBody(tt)),
+        _section(Icons.groups_rounded, 'Who can follow you', _shareBody(cs, tt)),
+        _section(
+          Icons.edit_note_rounded,
+          'Journey name (optional)',
+          TextField(
+            controller: _title,
+            maxLength: 60,
+            decoration: const InputDecoration(hintText: 'e.g. Going to college', border: OutlineInputBorder(), prefixIcon: Icon(Icons.label_outline)),
           ),
-        if (_suggestions.isNotEmpty)
-          Card(
-            child: Column(children: [
-              for (final s in _suggestions)
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.place_outlined),
-                  title: Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(s.address, maxLines: 2, overflow: TextOverflow.ellipsis),
-                  onTap: () => _choose(s),
-                ),
-            ]),
-          )
-        else if (!_searching && _searchError == null && _dest == null && _q.text.trim().length >= 3)
-          Padding(padding: const EdgeInsets.only(top: 8), child: Text('No places found yet. Try a fuller name or address.', style: tt.bodySmall)),
-        const SizedBox(height: 12),
-        JourneyMap(
-          me: me,
-          dest: _dest?.point,
-          routes: _routes.map((r) => r.points).toList(),
-          selected: _sel,
-          fitKey: '${_dest?.id}|$_sel|${_routes.length}|${me != null}',
         ),
-        const SizedBox(height: 12),
-        _routeCard(),
-        const SizedBox(height: 12),
-        _arrivalCard(),
-        const SizedBox(height: 12),
-        _contactsCard(),
-        const SizedBox(height: 16),
         FilledButton.icon(
-          onPressed: (_starting || c.phase == JPhase.starting) ? null : _start,
-          icon: (_starting || c.phase == JPhase.starting)
+          onPressed: busy ? null : _start,
+          icon: busy
               ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))
               : const Icon(Icons.play_arrow_rounded),
-          label: const Text('Start Journey'),
+          label: const Text('Start journey'),
         ),
         const SizedBox(height: 8),
         Text(
-          'You will be asked to confirm sharing before anything starts. If you do not confirm arrival, the contacts you choose are '
-          'told after a grace period. That is not an emergency alert.',
+          famOn
+              ? 'Your family gets a message when you start and end. You confirm sharing before anything starts.'
+              : 'You confirm sharing before anything starts. If you do not confirm arrival, the people you chose are told after a grace period. That is not an emergency alert.',
           textAlign: TextAlign.center,
           style: tt.bodySmall,
         ),
-        const SizedBox(height: 20),
-        _historyCard(),
-        const SizedBox(height: 24),
+        const SizedBox(height: 16),
+        _section(Icons.history_rounded, 'Previous journeys', _historyBody(tt),
+            trailing: TextButton(
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const JourneyHistoryScreen())),
+              child: const Text('View all'),
+            )),
       ],
     );
   }
 
-  Widget _locationCard(Position? p) {
+  Widget _locationBody(Position? p) {
     final r = _loc;
-    Widget body;
     if (_locating && p == null) {
-      body = const Row(children: [
+      return const Row(children: [
         SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
         SizedBox(width: 12),
         Text('Finding your location...'),
       ]);
-    } else if (p == null && r != null) {
+    }
+    if (p == null && r != null) {
       final h = _gpsHelp(r);
-      body = Row(children: [
+      return Row(children: [
         const Icon(Icons.gps_off, color: _kRed),
         const SizedBox(width: 10),
         Expanded(child: Text(h.msg)),
         if (h.label != null) TextButton(onPressed: h.action, child: Text(h.label!)),
       ]);
-    } else if (p != null) {
-      body = Row(children: [
-        const Icon(Icons.my_location, color: Colors.blue),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Current location', style: TextStyle(fontWeight: FontWeight.bold)),
-            Text(_startName ?? '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}', maxLines: 2, overflow: TextOverflow.ellipsis),
-            Text('GPS accuracy about ${p.accuracy.round()} m${p.accuracy > 100 ? ' (low: move outdoors for a better fix)' : ''}',
-                style: Theme.of(context).textTheme.bodySmall),
-          ]),
-        ),
-        IconButton(tooltip: 'Refresh location', onPressed: _locate, icon: const Icon(Icons.refresh)),
-      ]);
-    } else {
-      body = const Text('Location not checked yet.');
     }
-    return Card(color: trustedCard(context), child: Padding(padding: const EdgeInsets.all(14), child: body));
+    if (p != null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(_startName ?? '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}', maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 4),
+        Text('GPS accuracy about ${p.accuracy.round()} m${p.accuracy > 100 ? ' (low: move outdoors for a better fix)' : ''}',
+            style: Theme.of(context).textTheme.bodySmall),
+      ]);
+    }
+    return const Text('Location not checked yet.');
   }
 
-  Widget _routeCard() {
-    final tt = Theme.of(context).textTheme;
-    Widget body;
-    if (_dest == null) {
-      body = Text('Choose a destination to see the route, distance and travel time.', style: tt.bodySmall);
-    } else if (_routing) {
-      body = const Row(children: [
+  Widget _destinationBody(TextTheme tt) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      TextField(
+        controller: _q,
+        onChanged: _onQuery,
+        decoration: InputDecoration(
+          hintText: 'Search a place or address',
+          border: const OutlineInputBorder(),
+          prefixIcon: const Icon(Icons.search),
+          suffixIcon: _searching
+              ? const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)))
+              : (_q.text.isNotEmpty ? IconButton(tooltip: 'Change destination', icon: const Icon(Icons.close), onPressed: _clearDest) : null),
+        ),
+      ),
+      if (_searchError != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: InfoBanner(_searchError!, _kRed, Icons.cloud_off,
+              actions: [TextButton(onPressed: () => _search(_q.text.trim()), child: const Text('Try again'))]),
+        ),
+      if (_suggestions.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Column(children: [
+            for (final s in _suggestions)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.place_outlined),
+                title: Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(s.address, maxLines: 2, overflow: TextOverflow.ellipsis),
+                onTap: () => _choose(s),
+              ),
+          ]),
+        )
+      else if (!_searching && _searchError == null && _dest == null && _q.text.trim().length >= 3)
+        Padding(padding: const EdgeInsets.only(top: 8), child: Text('No places found yet. Try a fuller name or address.', style: tt.bodySmall)),
+      if (_dest != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Icon(Icons.check_circle, size: 18, color: Color(0xFF2E9E6B)),
+            const SizedBox(width: 8),
+            Expanded(child: Text(_dest!.address.isNotEmpty ? _dest!.address : _dest!.name, style: tt.bodySmall)),
+          ]),
+        ),
+    ]);
+  }
+
+  Widget _routeBody(TextTheme tt) {
+    if (_dest == null) return Text('Choose a destination to see the route, distance and travel time.', style: tt.bodySmall);
+    if (_routing) {
+      return const Row(children: [
         SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
         SizedBox(width: 12),
         Text('Calculating route...'),
       ]);
-    } else if (_routeError != null) {
-      body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    }
+    if (_routeError != null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(_routeError!, style: const TextStyle(color: _kRed)),
         const SizedBox(height: 4),
         Text('You can still start without a route. Distance and travel time will then show as unavailable.', style: tt.bodySmall),
         TextButton(onPressed: _fetchRoute, child: const Text('Try again')),
       ]);
-    } else if (_routes.isEmpty) {
-      body = TextButton(onPressed: _fetchRoute, child: const Text('Calculate route'));
-    } else {
-      body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    }
+    if (_routes.isEmpty) return TextButton(onPressed: _fetchRoute, child: const Text('Calculate route'));
+    final r = _routes[_sel];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        _stat(Icons.straighten_rounded, 'Distance', formatDistance(r.distanceM)),
+        const SizedBox(width: 10),
+        _stat(Icons.timer_outlined, 'Travel time', formatDuration(Duration(seconds: r.durationS.round()))),
+      ]),
+      if (_routes.length > 1) ...[
+        const SizedBox(height: 10),
         Wrap(spacing: 8, children: [
           for (var i = 0; i < _routes.length; i++)
             ChoiceChip(
-              label: Text('Route ${i + 1}: ${formatDistance(_routes[i].distanceM)}, ${formatDuration(Duration(seconds: _routes[i].durationS.round()))}'),
+              label: Text('Route ${i + 1}'),
               selected: _sel == i,
               onSelected: (_) => setState(() {
                 _sel = i;
@@ -528,37 +641,60 @@ class _JourneyScreenState extends State<JourneyScreen> {
               }),
             ),
         ]),
-        const SizedBox(height: 6),
-        Text('Distance and travel time come from the routing service. They do not include live traffic.', style: tt.bodySmall),
-      ]);
-    }
-    return Card(color: trustedCard(context), child: Padding(padding: const EdgeInsets.all(14), child: body));
+      ],
+      const SizedBox(height: 8),
+      Text('Estimates do not include live traffic.', style: tt.bodySmall),
+    ]);
   }
 
-  Widget _arrivalCard() => Card(
-        color: trustedCard(context),
-        child: ListTile(
-          leading: const Icon(Icons.schedule),
-          title: const Text('Expected arrival'),
-          subtitle: Text(_arrival == null
-              ? 'Not set'
-              : '${_fmt.format(_arrival!)}${_routes.isNotEmpty && !_arrivalEdited ? '  (route time plus 15 min buffer)' : ''}'),
-          trailing: TextButton(onPressed: _pickArrival, child: const Text('Set time')),
+  Widget _arrivalBody(TextTheme tt) => Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(_arrival == null ? 'Not set' : _fmt.format(_arrival!), style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+            if (_routes.isNotEmpty && !_arrivalEdited && _arrival != null) Text('Route time plus a 15 minute buffer', style: tt.bodySmall),
+          ]),
         ),
-      );
+        FilledButton.tonal(onPressed: _pickArrival, child: const Text('Set time')),
+      ]);
 
-  Widget _contactsCard() {
-    Widget body;
-    if (_contactsLoading) {
-      body = const Center(child: Padding(padding: EdgeInsets.all(8), child: CircularProgressIndicator()));
-    } else if (_contactsError != null) {
-      body = Column(children: [
+  Widget _shareBody(ColorScheme cs, TextTheme tt) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (_inFamily)
+        Container(
+          decoration: BoxDecoration(
+            color: cs.primary.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: cs.primary.withValues(alpha: 0.3)),
+          ),
+          child: SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+            secondary: Icon(Icons.family_restroom_rounded, color: cs.primary),
+            title: Text('Share with ${_familyName ?? 'my family'}'),
+            subtitle: const Text('Family members get a message when you start, arrive or are late'),
+            value: _shareFamily,
+            onChanged: (v) => setState(() => _shareFamily = v),
+          ),
+        )
+      else
+        Text('Join or create a family so family members can follow your journey live.', style: tt.bodySmall),
+      const SizedBox(height: 14),
+      Text('Trusted contacts (text message with a temporary link)', style: tt.labelLarge),
+      const SizedBox(height: 6),
+      _contactsBody(),
+    ]);
+  }
+
+  Widget _contactsBody() {
+    if (_contactsLoading) return const Center(child: Padding(padding: EdgeInsets.all(8), child: CircularProgressIndicator()));
+    if (_contactsError != null) {
+      return Column(children: [
         Text(_contactsError!, style: const TextStyle(color: _kRed)),
         TextButton(onPressed: _loadContacts, child: const Text('Try again')),
       ]);
-    } else if (_contacts.isEmpty) {
-      body = Column(children: [
-        const Text('You have no trusted contacts yet. Without any, nobody else sees this journey.'),
+    }
+    if (_contacts.isEmpty) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('You have no trusted contacts yet.'),
         const SizedBox(height: 8),
         FilledButton.tonal(
           onPressed: () async {
@@ -568,67 +704,39 @@ class _JourneyScreenState extends State<JourneyScreen> {
           child: const Text('Add a trusted contact'),
         ),
       ]);
-    } else {
-      body = Column(children: [
-        for (final t in _contacts)
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: _picked.contains(t.id),
-            onChanged: t.verified
-                ? (v) => setState(() {
-                      if (v == true) {
-                        _picked.add(t.id);
-                      } else {
-                        _picked.remove(t.id);
-                      }
-                    })
-                : null,
-            title: Text(t.name),
-            subtitle: Text(t.verified ? '${t.relationship}  \u00b7  ${t.phoneMasked}' : 'Not verified: verify this number first'),
-          ),
-      ]);
     }
-    return Card(
-      color: trustedCard(context),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Share with trusted contacts', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 6),
-          body,
-        ]),
-      ),
-    );
+    return Column(children: [
+      for (final t in _contacts)
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          value: _picked.contains(t.id),
+          onChanged: t.verified
+              ? (v) => setState(() {
+                    if (v == true) {
+                      _picked.add(t.id);
+                    } else {
+                      _picked.remove(t.id);
+                    }
+                  })
+              : null,
+          title: Text(t.name),
+          subtitle: Text(t.verified ? '${t.relationship}  \u00b7  ${t.phoneMasked}' : 'Not verified: verify this number first'),
+        ),
+    ]);
   }
 
-  Widget _historyCard() {
-    final tt = Theme.of(context).textTheme;
-    return Card(
-      color: trustedCard(context),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: Text('Previous journeys', style: tt.titleSmall)),
-            TextButton(
-              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const JourneyHistoryScreen())),
-              child: const Text('View all'),
-            ),
-          ]),
-          if (_history.isEmpty)
-            Text('No journeys yet.', style: tt.bodySmall)
-          else
-            for (final h in _history.take(3))
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text(h.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(_fmt.format(h.startedAt)),
-                trailing: Text(statusLabel(h.status)),
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => JourneyDetailScreen(journeyId: h.id))),
-              ),
-        ]),
-      ),
-    );
+  Widget _historyBody(TextTheme tt) {
+    if (_history.isEmpty) return Text('No journeys yet.', style: tt.bodySmall);
+    return Column(children: [
+      for (final h in _history.take(3))
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text(h.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(_fmt.format(h.startedAt)),
+          trailing: Text(statusLabel(h.status)),
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => JourneyDetailScreen(journeyId: h.id))),
+        ),
+    ]);
   }
 }
