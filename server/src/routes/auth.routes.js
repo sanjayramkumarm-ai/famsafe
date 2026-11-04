@@ -52,15 +52,14 @@ router.post('/login', authLimiter, asyncH(async (req, res) => {
 // Sign in / sign up with Google. The app sends a Firebase ID token; the server verifies it.
 let firebaseAdminLib = null;
 function getFirebaseAdmin() {
+  if (firebaseAdminLib) return firebaseAdminLib;
   try {
     const admin = require('firebase-admin');
-    if (!firebaseAdminLib) {
-      const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
-      if (!raw) return null;
-      admin.initializeApp({ credential: admin.credential.cert(JSON.parse(raw)) });
-      firebaseAdminLib = admin;
+    if (!admin.apps.length) {
+      admin.initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID || 'famsafe-f03a9' });
     }
-    return firebaseAdminLib;
+    firebaseAdminLib = admin;
+    return admin;
   } catch (e) {
     console.error('Firebase admin init failed:', e.message);
     return null;
