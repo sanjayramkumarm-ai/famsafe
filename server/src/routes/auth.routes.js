@@ -54,12 +54,14 @@ let firebaseAdminLib = null;
 function getFirebaseAdmin() {
   if (firebaseAdminLib) return firebaseAdminLib;
   try {
-    const admin = require('firebase-admin');
-    if (!admin.apps.length) {
-      admin.initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID || 'famsafe-f03a9' });
-    }
-    firebaseAdminLib = admin;
-    return admin;
+    const { initializeApp, getApps } = require('firebase-admin/app');
+    const { getAuth } = require('firebase-admin/auth');
+    const app = getApps().length
+      ? getApps()[0]
+      : initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID || 'famsafe-f03a9' });
+    const authInstance = getAuth(app);
+    firebaseAdminLib = { auth: () => authInstance };
+    return firebaseAdminLib;
   } catch (e) {
     console.error('Firebase admin init failed:', e.message);
     return null;
