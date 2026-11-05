@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
+import '../../widgets/google_button.dart';
 import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -15,6 +16,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _password = TextEditingController();
   bool _busy = false;
   bool _hide = true;
+  bool _googleBusy = false;
   String? _error;
 
   @override
@@ -36,6 +38,20 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _busy = false;
       _error = error;
+    });
+  }
+
+  Future<void> _google() async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _googleBusy = true;
+      _error = null;
+    });
+    final error = await context.read<AuthProvider>().loginWithGoogle();
+    if (!mounted) return;
+    setState(() {
+      _googleBusy = false;
+      _error = error == AuthProvider.googleCancelled ? null : error;
     });
   }
 
@@ -146,6 +162,10 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
+                    const OrDivider(),
+                    const SizedBox(height: 12),
+                    GoogleSignInButton(busy: _googleBusy, onPressed: (_busy || _googleBusy) ? null : _google),
+                    const SizedBox(height: 8),
                     Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                       Text('New here?', style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
                       TextButton(

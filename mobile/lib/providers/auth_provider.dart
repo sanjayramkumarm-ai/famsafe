@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:firebase_auth/firebase_auth.dart' as fb;
+import 'package:firebase_core/firebase_core.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../services/api_service.dart';
 import '../services/tracking_service.dart';
@@ -114,6 +117,56 @@ class AuthProvider extends ChangeNotifier {
       await _saveSession(res);
       return null;
     } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Something went wrong. Please try again.';
+    }
+  }
+
+  static const googleCancelled = '__google_cancelled__';
+  static const _googleWebClientId = '781184214923-qt2j1n3ab3i2lbujnfg4e6rr7mcr86lq.apps.googleusercontent.com';
+  static bool _googleReady = false;
+
+  /// Google sign-in with the phone's own account chooser (no browser), then Firebase,
+  /// then the FamSafe server. Returns null on success, googleCancelled if the user closed
+  /// the chooser, otherwise an error message.
+  Future<String?> loginWithGoogle() async {
+    try {
+      if (Firebase.apps.isEmpty) await Firebase.initializeApp();
+      final gs = GoogleSignIn.instance;
+      if (!_googleReady) {
+        await gs.initialize(serverClientId: _googleWebClientId);
+        _googleReady = true;
+      }
+      try {
+        await gs.signOut();
+      } catch (_) {}
+      final account = await gs.authenticate();
+      final googleToken = account.authentication.idToken;
+      if (googleToken == null) return 'Google sign-in failed. Please try again.';
+      final auth = fb.FirebaseAuth.instance;
+      final cred = await auth.signInWithCredential(fb.GoogleAuthProvider.credential(idToken: googleToken));
+      final idToken = await cred.user?.getIdToken();
+      if (idToken == null) return 'Google sign-in failed. Please try again.';
+      final res = await ApiService.instance.post('/api/auth/google', data: {'idToken': idToken});
+      await _saveSession(res);
+      try {
+        await auth.signOut();
+      } catch (_) {}
+      try {
+        await gs.signOut();
+      } catch (_) {}
+      return null;
+    } on GoogleSignInException catch (e) {
+      if (e.code.name == 'canceled') return googleCancelled;
+      return 'Google sign-in failed (${e.code.name}). Please try again.';
+    } on fb.FirebaseAuthException catch (e) {
+      if (e.code == 'network-request-failed') return 'No internet connection. Please try again.';
+      return 'Google sign-in failed (${e.code}). Please try again.';
+    } on ApiException catch (e) {
+      try {
+        await fb.FirebaseAuth.instance.signOut();
+      } catch (_) {}
       return e.message;
     } catch (_) {
       return 'Something went wrong. Please try again.';
