@@ -6,7 +6,7 @@ const notificationSchema = new mongoose.Schema(
     type: {
       type: String,
       enum: ['sos', 'sos_ack', 'journey_started', 'journey_completed', 'missed_checkin',
-             'place_arrival', 'place_departure', 'invitation', 'sharing_change', 'checkin'],
+             'place_arrival', 'place_departure', 'invitation', 'sharing_change', 'checkin', 'admin'],
       required: true,
     },
     title: { type: String, required: true },

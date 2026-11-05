@@ -55,6 +55,10 @@ mount('/api/webhooks', './routes/webhook.routes');
 mount('/s', './routes/share.routes'); mount('/j', './routes/journeyShare.routes');
 mount('/api/emergencies', './routes/emergency.routes'); // alias: the SOS screen calls /api/emergencies
 
+mount('/api/admin', './routes/admin.routes');
+mount('/api/app', './routes/app.public.routes');
+mount('/api/support', './routes/app.support.routes');
+
 app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((err, req, res, next) => {
   console.error(err);

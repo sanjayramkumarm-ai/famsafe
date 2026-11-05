@@ -1,0 +1,11 @@
+
+# secrets and clutter
+.env
+.env.*
+!.env.example
+*.bak*
+node_modules
+.vercel
+*.csv
+_dbcheck.js
+
