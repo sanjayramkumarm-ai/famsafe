@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io' show InternetAddress;
 import 'package:flutter/foundation.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../core/config.dart';
 import '../services/api_service.dart';
 import '../services/tracking_service.dart';
 
@@ -22,6 +24,7 @@ class AuthProvider extends ChangeNotifier {
   final _storage = const FlutterSecureStorage();
   User? user;
   bool isBootstrapping = true;
+  bool startupOffline = false;
 
   Future<String?> _read(String key) async {
     try {
@@ -64,6 +67,13 @@ class AuthProvider extends ChangeNotifier {
       final access = await _read('accessToken');
       if (refresh == null && access == null) return;
 
+      // No internet at app start: keep the session, show only the offline screen.
+      if (!await _hasInternet()) {
+        user = await _cachedUser();
+        startupOffline = true;
+        return;
+      }
+
       // Go straight to the app with the saved user, then verify in the background.
       user = await _cachedUser();
       if (user != null) {
@@ -75,9 +85,17 @@ class AuthProvider extends ChangeNotifier {
         try {
           final fresh = await _loadProfile();
           user = fresh;
+          startupOffline = false;
           await _cacheUser(fresh);
           break;
         } on ApiException catch (e) {
+          if (e.statusCode == 0) {
+            // Server unreachable: keep the session and show the offline screen.
+            startupOffline = true;
+            isBootstrapping = false;
+            notifyListeners();
+            break;
+          }
           if (e.statusCode == 401 || e.statusCode == 403) {
             // ApiService already removed the tokens if the server rejected them.
             if (await _read('refreshToken') == null) await _clearLocal();
@@ -90,6 +108,25 @@ class AuthProvider extends ChangeNotifier {
       isBootstrapping = false;
       notifyListeners();
     }
+  }
+
+  Future<bool> _hasInternet() async {
+    if (kIsWeb) return true;
+    try {
+      final host = Uri.parse(AppConfig.apiBaseUrl).host;
+      final r = await InternetAddress.lookup(host).timeout(const Duration(seconds: 6));
+      return r.isNotEmpty && r.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Called by the Retry button on the offline screen.
+  Future<void> retryStartup() async {
+    startupOffline = false;
+    isBootstrapping = true;
+    notifyListeners();
+    await bootstrap();
   }
 
   Future<User> _loadProfile() async {

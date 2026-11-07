@@ -30,7 +30,7 @@ class ErrorState extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 40, color: scheme.onSurface.withOpacity(0.7)),
+              Icon(icon, size: 40, color: scheme.onSurface.withValues(alpha: 0.7)),
               const SizedBox(height: 16),
               Text(
                 title,

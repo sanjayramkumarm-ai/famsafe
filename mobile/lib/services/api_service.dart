@@ -2,6 +2,10 @@ import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../core/config.dart';
 
+/// Friendly text for "no internet / server unreachable". Raw exception details are never shown to users.
+const kOfflineMessage =
+    "We couldn't connect to the server. Please check your internet connection and try again.";
+
 class ApiService {
   ApiService._();
   static final ApiService instance = ApiService._();
@@ -91,8 +95,8 @@ class ApiService {
   Future<Map<String, dynamic>> _send(Future<Response> Function() call) async {
     try {
       return _json(await call());
-    } on DioException catch (e) {
-      throw ApiException(0, 'Cannot reach ${AppConfig.apiBaseUrl} : ${e.type.name} ${e.error ?? e.message}');
+    } on DioException {
+      throw ApiException(0, kOfflineMessage);
     }
   }
 

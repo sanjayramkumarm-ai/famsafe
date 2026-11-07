@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../../widgets/error_state.dart';
 import 'trusted_api.dart';
 
 const kViolet = Color(0xFF9E9E9E);
@@ -189,20 +190,12 @@ class TrustedErrorState extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
   @override
-  Widget build(BuildContext context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.cloud_off_rounded, size: 48, color: Theme.of(context).colorScheme.error),
-            const SizedBox(height: 12),
-            Text(message, textAlign: TextAlign.center),
-            const SizedBox(height: 16),
-            FilledButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh), label: const Text('Try again')),
-          ]),
-        ),
+  Widget build(BuildContext context) => ErrorState(
+        title: 'Could not load contacts',
+        message: message,
+        onRetry: onRetry,
       );
 }
-
 Future<bool> confirmDeleteContact(BuildContext context, String name) async {
   final r = await showDialog<bool>(
     context: context,

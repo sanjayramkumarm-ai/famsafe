@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/app_lock.dart';
+import '../../widgets/error_state.dart';
 import '../../widgets/pin_pad.dart';
 
 /// Sits above the whole app. Shows the lock screen over it when the app is locked.
@@ -54,12 +55,23 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     // Signed out for good: the lock belongs to that sign-in, so remove it.
-    if (!auth.isBootstrapping && auth.user == null && _lock.loaded && _lock.enabled) {
+    if (!auth.isBootstrapping && !auth.startupOffline && auth.user == null && _lock.loaded && _lock.enabled) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _lock.clearAll());
     }
     final cover = auth.user != null && (!_lock.loaded || (_lock.enabled && _lock.locked));
     return Stack(fit: StackFit.expand, children: [
       widget.child,
+      if (auth.startupOffline)
+        Positioned.fill(
+          child: Scaffold(
+            body: SafeArea(
+              child: ErrorState(
+                title: 'Could not load your account',
+                onRetry: () => context.read<AuthProvider>().retryStartup(),
+              ),
+            ),
+          ),
+        ),
       if (cover)
         Positioned.fill(
           child: _lock.loaded ? const LockScreen() : const ColoredBox(color: Colors.black),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../sos/sos_api.dart' show deliveryLabel;
 import '../trusted/trusted_widgets.dart';
+import '../../widgets/error_state.dart';
 import 'journey_api.dart';
 
 class JourneyHistoryScreen extends StatefulWidget {
@@ -45,13 +46,7 @@ class _JourneyHistoryScreenState extends State<JourneyHistoryScreen> {
     if (_loading) {
       body = const Center(child: CircularProgressIndicator());
     } else if (_error != null) {
-      body = Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(_error!, textAlign: TextAlign.center),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: _load, child: const Text('Try again')),
-        ]),
-      );
+      body = ErrorState(title: 'Could not load journeys', message: _error!, onRetry: _load);
     } else if (_items.isEmpty) {
       body = const Center(child: Text('No journeys yet.'));
     } else {
@@ -132,12 +127,10 @@ class _JourneyDetailScreenState extends State<JourneyDetailScreen> {
     if (_loading) {
       body = const Center(child: CircularProgressIndicator());
     } else if (_error != null || d == null) {
-      body = Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(_error ?? 'Could not load this journey.', textAlign: TextAlign.center),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: _load, child: const Text('Try again')),
-        ]),
+      body = ErrorState(
+        title: 'Could not load this journey',
+        message: _error ?? 'Please try again.',
+        onRetry: _load,
       );
     } else {
       final j = d.journey;

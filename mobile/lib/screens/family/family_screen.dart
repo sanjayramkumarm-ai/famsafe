@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../../widgets/error_state.dart';
 import '../../widgets/family_widgets.dart';
 import '../../widgets/family_ui.dart';
 import '../trusted/trusted_widgets.dart' show trustedCard;
@@ -304,25 +305,11 @@ class _FamilyScreenState extends State<FamilyScreen> {
     );
   }
 
-  Widget _errorView() {
-    final cs = Theme.of(context).colorScheme;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.cloud_off_rounded, size: 48, color: cs.error),
-            const SizedBox(height: 12),
-            Text(_error!, textAlign: TextAlign.center),
-            const SizedBox(height: 16),
-            FilledButton.icon(onPressed: _load, icon: const Icon(Icons.refresh), label: const Text('Try again')),
-          ],
-        ),
-      ),
-    );
-  }
-
+  Widget _errorView() => ErrorState(
+        title: 'Could not load your family',
+        message: _error ?? '',
+        onRetry: _load,
+      );
   Widget _emptyView() => FamilyOnboarding(
         onCreate: () => _open(const CreateFamilyScreen()),
         onJoin: () => _open(const JoinFamilyScreen()),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/api_service.dart';
+import '../../widgets/error_state.dart';
 
 class AlertsScreen extends StatefulWidget {
   const AlertsScreen({super.key});
@@ -104,11 +105,7 @@ class _AlertsScreenState extends State<AlertsScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(_error!),
-                  const SizedBox(height: 8),
-                  FilledButton(onPressed: _load, child: const Text('Try again')),
-                ]))
+              ? ErrorState(title: 'Could not load alerts', message: _error!, onRetry: _load)
               : RefreshIndicator(
                   onRefresh: _load,
                   child: _items.isEmpty
