@@ -9,3 +9,7 @@ node_modules
 *.csv
 _dbcheck.js
 
+
+.env
+.env.*
+!.env.example
