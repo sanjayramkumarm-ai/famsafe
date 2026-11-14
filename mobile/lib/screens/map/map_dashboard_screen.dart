@@ -716,7 +716,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
         name: f.name,
         lastSeen: f.recordedAt,
         stale: f.stale,
-        avatar: MemberAvatar(member: MapMember(userId: f.userId, name: f.name), radius: 25),
+        avatar: MemberAvatar(member: MapMember(userId: f.userId, name: f.name), radius: 17),
       ),
     );
   }
@@ -760,7 +760,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
                           markers: [
                             if (_me != null)
                               Marker(point: _me!, width: 26, height: 26, child: _meDot()),
-                            for (final f in _family)
+                            for (final f in ([..._family]..sort((a, b) => a.stale == b.stale ? 0 : (a.stale ? -1 : 1))))
                               Marker(point: _posOf(f), width: PinMarker.width, height: PinMarker.height, alignment: Alignment.topCenter, child: RepaintBoundary(child: _marker(f))),
                           ]),
                         ),
@@ -844,4 +844,5 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
         },
       );
 }
+
 
