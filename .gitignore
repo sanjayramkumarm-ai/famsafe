@@ -49,3 +49,9 @@ family_screen_real.txt
 mobile_backup/
 
 *.bak*
+
+apk-out/
+debug_dump.txt
+map_scan.txt
+mobile/auth_diff.txt
+mobile/lib/providers/*.current_backup

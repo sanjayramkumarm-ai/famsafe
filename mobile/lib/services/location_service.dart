@@ -103,6 +103,19 @@ class LocationService {
     } catch (_) {}
   }
 
+  /// Fast fix for the map: medium accuracy, never waits more than 10 s.
+  Future<Position> getQuickLocation() async {
+    try {
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 10)),
+      );
+    } on TimeoutException {
+      final last = await Geolocator.getLastKnownPosition();
+      if (last != null) return last;
+      rethrow;
+    }
+  }
+
   Future<Position> getCurrentLocation() => Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
       );

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -69,6 +70,9 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
   bool _uploadErrShown = false;
   bool _tileErrShown = false;
   String? _followId;
+  String _cacheKey = 'map_cache_';
+  String? _lastCache;
+  Future<void>? _inflight;
 
   @override
   void initState() {
@@ -100,21 +104,88 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
   }
 
   Future<void> _init() async {
+    String? uid;
     try {
-      ProfilePhotoStore.instance.ensureLoadedFor(context.read<AuthProvider>().user?.id);
+      uid = context.read<AuthProvider>().user?.id;
+      ProfilePhotoStore.instance.ensureLoadedFor(uid);
     } catch (_) {}
-    try {
-      final raw = await _store.read(key: _autoKey);
-      _autoShare = raw != '0';
-    } catch (_) {}
-    await _loadFamily();
-    _connectLive();
-    _locateMe();
+    _cacheKey = 'map_cache_${uid ?? ''}';
+    // GPS starts immediately and runs in parallel with the server calls.
+    unawaited(_locateMe());
     // React to the phone's location switch being turned on or off.
     _svcSub = Geolocator.getServiceStatusStream().listen(_onServiceStatus);
+    // Cached family + last known positions let the map appear at once.
+    await Future.wait([
+      _readCache(),
+      _store.read(key: _autoKey).then((raw) => _autoShare = raw != '0').catchError((_) => true),
+    ]);
+    if (_familyId != null) unawaited(_connectLive());
+    await _loadFamily();
+    unawaited(_connectLive());
     // Keep other members fresh without tapping anything.
-    _poll = Timer.periodic(const Duration(seconds: 20), (_) => _refreshLocations());
+    _poll = Timer.periodic(const Duration(seconds: 30), (_) => _refreshLocations());
     if (_familyId != null && _autoShare) await _autoStartSharing();
+    if (_me == null) unawaited(_locateMe());
+  }
+
+  Future<void> _readCache() async {
+    try {
+      final raw = await _store.read(key: _cacheKey);
+      if (raw == null || raw.isEmpty || !mounted) return;
+      final m = jsonDecode(raw);
+      if (m is! Map || m['familyId'] == null) return;
+      final list = <FamilyLocation>[];
+      for (final e in (m['locs'] is List ? m['locs'] as List : const [])) {
+        if (e is! Map) continue;
+        final lat = (e['lat'] as num?)?.toDouble();
+        final lng = (e['lng'] as num?)?.toDouble();
+        final at = DateTime.tryParse('${e['at']}');
+        if (lat == null || lng == null || at == null) continue;
+        // Cached positions always show as "last known" until fresh data arrives.
+        list.add(FamilyLocation('${e['id']}', '${e['name']}', lat, lng, at.toLocal(), true,
+            accuracy: (e['acc'] as num?)?.toDouble()));
+      }
+      LatLng? me;
+      final mv = m['me'];
+      if (mv is List && mv.length == 2 && mv[0] is num && mv[1] is num) {
+        me = LatLng((mv[0] as num).toDouble(), (mv[1] as num).toDouble());
+      }
+      if (_familyId != null) return; // fresh data already arrived
+      setState(() {
+        _familyId = '${m['familyId']}';
+        _serverConsent = m['consent'] == true;
+        _family = list;
+        _me ??= me;
+        _loading = false;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _writeCache({bool clear = false}) async {
+    try {
+      if (clear) {
+        _lastCache = null;
+        await _store.delete(key: _cacheKey);
+        return;
+      }
+      final fid = _familyId;
+      if (fid == null) return;
+      final s = jsonEncode({
+        'familyId': fid,
+        'consent': _serverConsent,
+        'me': _me == null ? null : [_me!.latitude, _me!.longitude],
+        'locs': [
+          for (final f in _family)
+            {
+              'id': f.userId, 'name': f.name, 'lat': f.lat, 'lng': f.lng,
+              'at': f.recordedAt.toUtc().toIso8601String(), 'acc': f.accuracy,
+            },
+        ],
+      });
+      if (s == _lastCache) return;
+      _lastCache = s;
+      await _store.write(key: _cacheKey, value: s);
+    } catch (_) {}
   }
 
   // First time on this phone: ask for location permission and switch live sharing on.
@@ -156,6 +227,9 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
   }
   void _setMe(LatLng p, {bool move = false}) {
     if (!mounted) return;
+    final old = _me;
+    // Ignore tiny GPS jitter so the whole screen is not rebuilt every few seconds.
+    if (!move && old != null && const Distance().as(LengthUnit.Meter, old, p) < 4) return;
     setState(() => _me = p);
     if (move && _mapReady) {
       try {
@@ -173,32 +247,46 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
           return;
         }
       }
-      final me = await _locationService.getCurrentLocation();
+      // 1) Instant (maybe old) fix so the camera moves at once.
+      try {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null) _setMe(LatLng(last.latitude, last.longitude), move: true);
+      } catch (_) {}
+      // 2) Fast fix (medium accuracy, 10 s limit).
+      final me = await _locationService.getQuickLocation();
       _setMe(LatLng(me.latitude, me.longitude), move: true);
+      unawaited(_writeCache());
+      // 3) Precise fix in the background. It never moves the camera or blocks the map.
+      unawaited(Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 20)),
+      ).then((p) => _setMe(LatLng(p.latitude, p.longitude)), onError: (Object _) {}));
     } catch (_) {
       if (ask) _snack('Could not get your location. Check that location is turned on.');
     }
   }
 
   Future<void> _loadFamily() async {
+    // With a cached family id, the locations request starts in parallel.
+    final cachedId = _familyId;
+    final early = cachedId != null ? _refreshLocations() : null;
     try {
-      final res = await ApiService.instance.get('/api/families/mine');
+      final res = await ApiService.instance.get('/api/families/mine?lite=1');
       _familyId = (res['family']?['_id'] ?? res['familyId'])?.toString();
       final ms = res['members'];
       _serverConsent = ms is List && ms.any((m) => m is Map && m['isMe'] == true && m['shareLocation'] == true);
+      if (_familyId == null) unawaited(_writeCache(clear: true));
     } catch (_) {
-      _familyId = null;
+      // Offline or server waking up: with a cache keep showing the map.
+      if (cachedId == null) _familyId = null;
     }
-    await _refreshLocations();
+    if (early != null) await early;
+    if (early == null || _familyId != cachedId) await _refreshLocations();
   }
 
-  Future<void> _refreshLocations() async {
-    final fid = _familyId;
-    if (fid != null) {
-      for (final f in _family) {
-        MemberPhotos.instance.ensure(fid, f.userId);
-      }
-    }
+  // Never two location requests at the same time.
+  Future<void> _refreshLocations() => _inflight ??= _doRefresh().whenComplete(() => _inflight = null);
+
+  Future<void> _doRefresh() async {
     if (_familyId == null) {
       if (mounted && _loading) setState(() => _loading = false);
       return;
@@ -227,6 +315,13 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
       if (mounted) {
         _retarget(list);
         setState(() { _family = list; _loading = false; });
+        unawaited(_writeCache());
+        final fidP = _familyId;
+        if (fidP != null) {
+          for (final f in list) {
+            MemberPhotos.instance.ensure(fidP, f.userId);
+          }
+        }
         _followTick();
       }
     } catch (_) {
@@ -568,6 +663,8 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
         urlTemplate: url,
         userAgentPackageName: 'com.famsafe.famsafe',
         maxNativeZoom: native,
+        keepBuffer: 4,
+        panBuffer: 2,
         tileBuilder: dark
             ? (context, tileWidget, tile) =>
                 ColorFiltered(colorFilter: ColorFilter.matrix(_darkMatrix), child: tileWidget)
@@ -665,7 +762,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
                             if (_me != null)
                               Marker(point: _me!, width: 26, height: 26, child: _meDot()),
                             for (final f in _family)
-                              Marker(point: _posOf(f), width: 48, height: 48, child: _marker(f)),
+                              Marker(point: _posOf(f), width: 48, height: 48, child: RepaintBoundary(child: _marker(f))),
                           ]),
                         ),
                         SimpleAttributionWidget(source: Text(_credit)),
