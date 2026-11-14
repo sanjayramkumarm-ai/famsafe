@@ -9,8 +9,6 @@ String timeAgo(DateTime? t) {
   return '${d.inDays} d ago';
 }
 
-/// Pin-shaped map marker: photo in a white pin, name + "x min ago" on the right.
-/// The pin tip is at the bottom centre, so the Marker uses Alignment.topCenter.
 class PinMarker extends StatelessWidget {
   final String name;
   final Widget avatar;
@@ -76,23 +74,13 @@ class PinMarker extends StatelessWidget {
                   name.toUpperCase(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.black,
-                    shadows: halo,
-                  ),
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Colors.black, shadows: halo),
                 ),
                 Text(
                   timeAgo(lastSeen),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFF1A73E8),
-                    shadows: halo,
-                  ),
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: const Color(0xFF1A73E8), shadows: halo),
                 ),
               ],
             ),
