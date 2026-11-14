@@ -8,6 +8,7 @@ const LocationShare = require('../models/LocationShare');
 const { auth, loadUser, MAX_MEMBERS } = require('../middleware/auth');
 const { asyncH } = require('../utils/asyncHandler');
 const familyCode = require('../utils/familyCode');
+const { memberLimit, memberLimitExpr } = require('../config/plans');
 
 const MAX = Number(MAX_MEMBERS) || 10;
 const MIN_CAP = Math.min(4, MAX);
@@ -40,7 +41,7 @@ function roleOf(family, userId) {
   return null;
 }
 
-const capOf = (f) => Math.min(MAX, Number(f.maxMembers) || MAX);
+const capOf = (f) => Math.min(MAX, Number(f.maxMembers) || MAX, memberLimit(f));
 
 const summary = (f) => ({
   id: f._id,
@@ -51,7 +52,9 @@ const summary = (f) => ({
   memberCount: f.memberIds.length,
   maxMembers: capOf(f),
   availableSpaces: Math.max(0, capOf(f) - f.memberIds.length),
-  maxAllowed: MAX,
+  maxAllowed: Math.min(MAX, memberLimit(f)),
+  plan: require('../config/plans').activePlanKey(f),
+  planExpiresAt: f.planExpiresAt || null,
 });
 
 // Non-async on purpose: returns the middleware function itself.
@@ -245,18 +248,18 @@ router.post('/join', joinLimiter, asyncH(async (req, res) => {
     {
       _id: familyId,
       memberIds: { $ne: req.user._id },
-      $expr: { $lt: [{ $size: '$memberIds' }, { $ifNull: ['$maxMembers', MAX] }] },
+      $expr: { $lt: [{ $size: '$memberIds' }, { $min: [{ $ifNull: ['$maxMembers', MAX] }, memberLimitExpr()] }] },
     },
     { $push: { memberIds: req.user._id, memberInfo: { userId: req.user._id, joinedAt: new Date(), shareLocation: false } } },
     { new: true }
   );
   if (!family) {
-    const f = await Family.findById(familyId).select('memberIds maxMembers');
+    const f = await Family.findById(familyId).select('memberIds maxMembers plan planExpiresAt');
     if (!f) return res.status(404).json({ error: 'Invalid or expired invitation code' });
     if (f.memberIds.some((id) => same(id, req.user._id))) {
       return res.status(409).json({ error: 'You are already a member of this family' });
     }
-    return res.status(409).json({ error: `This family is full (${capOf(f)} members). Ask the owner to increase the capacity.` });
+    return res.status(409).json({ error: `This family is full (${capOf(f)} members). Ask the owner to upgrade the membership.` });
   }
 
   // One-off invitations are consumed atomically. If it lost a race, undo the join.
@@ -299,6 +302,9 @@ router.post('/:familyId/code/regenerate', loadFamily({ roles: ['owner'] }), asyn
 // Owner only. Applies only while the family has <= n members, so nobody is ever removed.
 const capacityHandler = asyncH(async (req, res) => {
   const n = Number(req.body && req.body.maxMembers);
+  if (Number.isInteger(n) && n > memberLimit(req.family)) {
+    return res.status(403).json({ error: 'Upgrade your membership to increase the family capacity.' });
+  }
   if (!Number.isInteger(n) || n < MIN_CAP || n > MAX) {
     return res.status(400).json({ error: `Capacity must be a whole number from ${MIN_CAP} to ${MAX}` });
   }
@@ -320,7 +326,7 @@ router.patch('/:familyId/capacity', loadFamily({ roles: ['owner'] }), capacityHa
 // ---------- invitations (owner only) ----------
 const createInvitationHandler = asyncH(async (req, res) => {
   if (req.family.memberIds.length >= capOf(req.family)) {
-    return res.status(409).json({ error: `Family is full (${capOf(req.family)} members). Increase the capacity to invite more people.` });
+    return res.status(409).json({ error: `Family is full (${capOf(req.family)} members). Upgrade the membership to invite more people.` });
   }
   const hours = clamp(req.body && req.body.expiresInHours, 1, 168, 24);
   const maxUses = clamp(req.body && req.body.maxUses, 1, 20, 5);

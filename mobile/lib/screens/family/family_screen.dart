@@ -9,6 +9,8 @@ import 'family_api.dart';
 import 'family_code_card.dart';
 import 'invite_code_view.dart';
 import 'join_family_screen.dart';
+import '../membership/membership_card.dart';
+import '../membership/membership_screen.dart';
 import '../../widgets/family_onboarding.dart';
 
 class FamilyScreen extends StatefulWidget {
@@ -168,6 +170,14 @@ class _FamilyScreenState extends State<FamilyScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _openMembership() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MembershipScreen()));
+    if (!mounted) return;
+    await syncFamilyProvider(context);
+    if (!mounted) return;
+    await _load(silent: true);
   }
 
   Future<void> _newInvitation() async {
@@ -341,7 +351,7 @@ class _FamilyScreenState extends State<FamilyScreen> {
           ),
           const SizedBox(height: 12),
           Row(children: [
-            if (isOwner) FamActionTile(icon: Icons.person_add_alt_1_rounded, label: 'Invite', onTap: _busy ? null : _newInvitation),
+            if (isOwner) FamActionTile(icon: Icons.person_add_alt_1_rounded, label: _members.length >= maxMembers ? 'Upgrade' : 'Invite', onTap: _busy ? null : (_members.length >= maxMembers ? _openMembership : _newInvitation)),
             FamActionTile(icon: Icons.refresh_rounded, label: 'Refresh', onTap: _busy ? null : () => _load(silent: true)),
             FamActionTile(icon: Icons.logout_rounded, label: 'Leave', color: cs.error, onTap: _busy ? null : _leave),
           ]),
@@ -383,6 +393,8 @@ class _FamilyScreenState extends State<FamilyScreen> {
             canShare: isOwner,
             onRegenerate: isOwner && !_busy ? _regenerateCode : null,
           ),
+          const SizedBox(height: 12),
+          MembershipCard(cardColor: cardColor, isOwner: isOwner, memberCount: _members.length, onChanged: () => _load(silent: true)),
           const SizedBox(height: 12),
           CapacityCard(
             cardColor: cardColor,

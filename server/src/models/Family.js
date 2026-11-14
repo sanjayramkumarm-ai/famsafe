@@ -29,6 +29,11 @@ const familySchema = new mongoose.Schema(
     joinCodeHash: { type: String, index: { unique: true, sparse: true } },
     joinCodeEnc: { type: String },
     memberInfo: { type: [memberInfoSchema], default: [] },
+    // Membership (set only by the verified payment flow, never by the app)
+    plan: { type: String, enum: ['free', 'premium', 'premium_plus'], default: 'free' },
+    planExpiresAt: { type: Date, default: null },
+    planStartedAt: { type: Date, default: null },
+    planAmount: { type: Number, default: 0 },
 
     // Legacy single-code fields. No longer used (see models/Invitation.js). Kept so old documents load.
     invitationCodeHash: { type: String, default: null },
