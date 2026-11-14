@@ -10,4 +10,6 @@ const locationShareSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+locationShareSchema.index({ familyId: 1, sharingEnabled: 1 });
+
 module.exports = mongoose.model('LocationShare', locationShareSchema);

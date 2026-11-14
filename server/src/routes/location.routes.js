@@ -170,9 +170,11 @@ router.get('/families/:familyId/locations', asyncH(async (req, res) => {
     userId: { $in: family.memberIds, $ne: req.user._id },
   });
   const ids = shares.map((s) => s.userId);
-  const users = await User.find({ _id: { $in: ids }, accountStatus: 'active' }).select('name');
+  const [users, lastRows] = await Promise.all([
+    User.find({ _id: { $in: ids }, accountStatus: 'active' }).select('name').lean(),
+    LastLocation.find({ userId: { $in: ids }, familyId: family._id }).lean(),
+  ]);
   const nameOf = new Map(users.map((u) => [String(u._id), u.name]));
-  const lastRows = await LastLocation.find({ userId: { $in: ids }, familyId: family._id });
   const lastOf = new Map(lastRows.map((r) => [String(r.userId), r]));
 
   const locations = [];

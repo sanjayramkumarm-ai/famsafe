@@ -190,6 +190,15 @@ router.get('/mine', asyncH(async (req, res) => {
   const family = await Family.findOne({ memberIds: req.user._id });
   if (!family) return res.json({ family: null });
   const role = roleOf(family, req.user._id);
+  if (req.query.lite === '1') {
+    // The map only needs the family id and the caller's own consent flag.
+    const info = (family.memberInfo || []).find((i) => same(i.userId, req.user._id));
+    return res.json({
+      family: summary(family),
+      role,
+      members: [{ id: req.user._id, _id: req.user._id, isMe: true, role, shareLocation: !!(info && info.shareLocation) }],
+    });
+  }
   const members = await listMembers(family, req.user._id);
   let invitations = [];
   if (role === 'owner') {
