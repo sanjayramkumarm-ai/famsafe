@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -14,6 +14,7 @@ import '../../providers/auth_provider.dart';
 import '../profile/profile_photo.dart';
 import 'package:provider/provider.dart';
 import '../../widgets/map_widgets.dart';
+import '../../widgets/pin_marker.dart';
 import '../family/create_family_screen.dart';
 import '../family/join_family_screen.dart';
 import '../../widgets/family_onboarding.dart';
@@ -710,14 +711,11 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
   Widget _marker(FamilyLocation f) {
     return GestureDetector(
       onTap: () => _showMember(f),
-      child: Container(
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: Colors.white,
-          border: Border.all(color: f.stale ? Colors.grey : Colors.green, width: 3),
-          boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black38)],
-        ),
-        child: ClipOval(child: MemberAvatar(member: MapMember(userId: f.userId, name: f.name), radius: 21)),
+      child: PinMarker(
+        name: f.name,
+        lastSeen: f.recordedAt,
+        stale: f.stale,
+        avatar: MemberAvatar(member: MapMember(userId: f.userId, name: f.name), radius: 25),
       ),
     );
   }
@@ -762,7 +760,7 @@ class _MapDashboardScreenState extends State<MapDashboardScreen> with SingleTick
                             if (_me != null)
                               Marker(point: _me!, width: 26, height: 26, child: _meDot()),
                             for (final f in _family)
-                              Marker(point: _posOf(f), width: 48, height: 48, child: RepaintBoundary(child: _marker(f))),
+                              Marker(point: _posOf(f), width: PinMarker.width, height: PinMarker.height, alignment: Alignment.topCenter, child: RepaintBoundary(child: _marker(f))),
                           ]),
                         ),
                         SimpleAttributionWidget(source: Text(_credit)),
