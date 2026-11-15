@@ -120,59 +120,69 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       _Stage.verifying => 'Verifying your payment.\nPlease do not close the app.',
       _Stage.review => '',
     };
+    const surface = Color(0xFF111116);
+    const border = Color(0xFF26262E);
     return PopScope(
       canPop: !busy,
       child: Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
           backgroundColor: Colors.black, foregroundColor: Colors.white, surfaceTintColor: Colors.transparent,
-          title: Text(widget.renew ? 'Renew Membership' : 'Checkout'),
+          title: Text(widget.renew ? 'Renew membership' : 'Checkout'),
         ),
         body: Stack(children: [
           SafeArea(
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 560),
-                child: ListView(padding: const EdgeInsets.all(16), children: [
-                  Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(24),
-                      gradient: LinearGradient(colors: [p.color, p.color.withValues(alpha: 0.6)]),
-                    ),
-                    child: Row(children: [
-                      Icon(p.icon, color: Colors.white, size: 44),
-                      const SizedBox(width: 14),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(p.title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: 1)),
-                        Text(p.members, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700)),
-                      ])),
-                    ]),
-                  ),
-                  const SizedBox(height: 16),
+                child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
+                  const Text('Order summary', style: TextStyle(color: Colors.white54, fontSize: 13, fontWeight: FontWeight.w600, letterSpacing: 0.5)),
+                  const SizedBox(height: 10),
                   Container(
                     padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(color: const Color(0xFF14141C), borderRadius: BorderRadius.circular(20)),
-                    child: Column(children: [
-                      _row('Plan', p.title),
-                      _row('Members', p.members),
-                      _row('Validity', '365 days'),
-                      _row('Type', widget.renew ? 'Renewal' : 'Purchase'),
-                      const Divider(color: Colors.white24, height: 28),
-                      _row('Total', '\u20B9${p.price}', bold: true),
+                    decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(20), border: Border.all(color: border)),
+                    child: Row(children: [
+                      Container(
+                        width: 48, height: 48,
+                        decoration: BoxDecoration(color: p.color.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(14)),
+                        child: Icon(p.icon, color: p.color, size: 26),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('${p.title} plan', style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 2),
+                        Text(p.members, style: TextStyle(color: p.color, fontSize: 13.5, fontWeight: FontWeight.w600)),
+                      ])),
+                      Text('\u20B9${p.price}', style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
                     ]),
                   ),
-                  const SizedBox(height: 20),
-                  FilledButton(
-                    style: FilledButton.styleFrom(backgroundColor: p.color, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 16)),
-                    onPressed: busy ? null : _pay,
-                    child: Text('Pay Now \u2022 \u20B9${p.price}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-                  ),
                   const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(20), border: Border.all(color: border)),
+                    child: Column(children: [
+                      _row('Billing', 'Yearly'),
+                      _row('Validity', '365 days'),
+                      _row('Type', widget.renew ? 'Renewal' : 'New purchase'),
+                      const Divider(color: border, height: 26),
+                      _row('Total due', '\u20B9${p.price}', bold: true),
+                    ]),
+                  ),
+                  const SizedBox(height: 22),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.color, foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: busy ? null : _pay,
+                    child: Text('Pay \u20B9${p.price}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                  ),
+                  const SizedBox(height: 16),
                   const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Icon(Icons.lock_outline_rounded, size: 14, color: Colors.white38),
+                    Icon(Icons.lock_outline_rounded, size: 14, color: Colors.white30),
                     SizedBox(width: 6),
-                    Text('Secured by Razorpay \u2022 UPI, Cards, Net Banking', style: TextStyle(color: Colors.white38, fontSize: 12)),
+                    Text('Secured by Razorpay \u2022 UPI, Cards, Net Banking', style: TextStyle(color: Colors.white30, fontSize: 12)),
                   ]),
                 ]),
               ),
@@ -199,12 +209,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   Widget _row(String a, String b, {bool bold = false}) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 5),
         child: Row(children: [
-          Expanded(child: Text(a, style: TextStyle(color: Colors.white60, fontSize: bold ? 16 : 14))),
-          Text(b, style: TextStyle(color: Colors.white, fontWeight: bold ? FontWeight.w900 : FontWeight.w600, fontSize: bold ? 20 : 14)),
+          Expanded(child: Text(a, style: TextStyle(color: bold ? Colors.white : Colors.white54, fontSize: bold ? 16 : 14, fontWeight: bold ? FontWeight.w700 : FontWeight.w400))),
+          Text(b, style: TextStyle(color: Colors.white, fontWeight: bold ? FontWeight.w800 : FontWeight.w600, fontSize: bold ? 20 : 14)),
         ]),
       );
 }
-
 class PaymentResultScreen extends StatelessWidget {
   final ResultKind kind;
   final String planKey;
