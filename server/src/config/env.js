@@ -22,5 +22,3 @@ module.exports = {
   REFRESH_TOKEN_TTL_SECONDS: 60 * 60 * 24 * 90, // 90 days
   LOCATION_TTL_HOURS: 24, // LocationUpdate auto-delete after 24h
 };
-
-console.log('[rzp-debug] id=' + (process.env.FAMSAFE_RAZORPAY_KEY_ID || '').slice(0,12) + ' idLen=' + (process.env.FAMSAFE_RAZORPAY_KEY_ID || '').length + ' secLen=' + (process.env.FAMSAFE_RAZORPAY_KEY_SECRET || '').length);
