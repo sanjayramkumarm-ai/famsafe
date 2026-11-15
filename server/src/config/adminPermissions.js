@@ -1,5 +1,5 @@
 const READ = ['dashboard.view', 'analytics.view', 'health.view', 'users.view', 'families.view',
-  'location.view', 'alerts.view', 'notifications.view', 'support.view', 'app.view'];
+  'location.view', 'alerts.view', 'notifications.view', 'support.view', 'app.view', 'membership.view'];
 const ROLE_PERMS = {
   super_admin: ['*'],
   support_admin: [...READ, 'sos.view', 'sos.manage', 'users.manage', 'users.notify', 'alerts.manage', 'support.manage'],

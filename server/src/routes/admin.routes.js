@@ -12,5 +12,6 @@ router.use('/', require('./admin.insights.routes'));
 router.use('/', require('./admin.content.routes'));
 router.use('/', require('./admin.support.routes'));
 router.use('/', require('./admin.notify.routes'));
+router.use('/', require('./admin.membership.routes'));
 
 module.exports = router;

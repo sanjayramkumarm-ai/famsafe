@@ -34,6 +34,10 @@ const familySchema = new mongoose.Schema(
     planExpiresAt: { type: Date, default: null },
     planStartedAt: { type: Date, default: null },
     planAmount: { type: Number, default: 0 },
+    // Admin controls (set only from the admin portal)
+    capacityOverride: { type: Number, default: null, min: 1, max: 12 },
+    membershipSuspended: { type: Boolean, default: false },
+    suspendedAt: { type: Date, default: null },
 
     // Legacy single-code fields. No longer used (see models/Invitation.js). Kept so old documents load.
     invitationCodeHash: { type: String, default: null },

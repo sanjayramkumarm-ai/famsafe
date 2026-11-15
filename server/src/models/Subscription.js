@@ -13,6 +13,8 @@ const subscriptionSchema = new mongoose.Schema(
     paymentId: { type: String, required: true },         // Razorpay payment id
     remind7At: { type: Date, default: null },            // used by the reminder job (Phase 7)
     remind1At: { type: Date, default: null },
+    source: { type: String, enum: ["razorpay", "admin"], default: "razorpay" },
+    grantedBy: { type: mongoose.Schema.Types.ObjectId, ref: "AdminUser", default: null },
   },
   { timestamps: true }
 );

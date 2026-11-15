@@ -4,7 +4,7 @@ const Family = require('../models/Family');
 const Payment = require('../models/Payment');
 const Subscription = require('../models/Subscription');
 const env = require('../config/env');
-const { PLANS, DURATION_DAYS, activePlanKey, isPaid } = require('../config/plans');
+const { PLANS, DURATION_DAYS, activePlanKey, isPaid, memberLimit } = require('../config/plans');
 
 const DAY = 86400000;
 const httpErr = (status, message) => Object.assign(new Error(message), { status });
@@ -43,6 +43,7 @@ async function createOrder(user, planKey, mode) {
   const plan = PLANS[planKey];
   if (!plan || plan.key === 'free') throw httpErr(400, 'Choose a valid paid plan');
   const family = await familyForPurchase(user);
+  if (family.membershipSuspended) throw httpErr(409, 'This membership is suspended. Please contact FamSafe support.');
   const cur = activePlanKey(family);
   if (PLANS[cur].rank > plan.rank) throw httpErr(409, 'Your family already has a higher active plan');
   if (mode === 'upgrade' && PLANS[cur].rank >= plan.rank) throw httpErr(409, 'Choose a higher plan to upgrade');
@@ -143,15 +144,15 @@ function view(family, userId) {
     familyId: family._id,
     plan: key,
     planName: plan.name,
-    status: !paidEver ? 'free' : (expired ? 'expired' : 'active'),
+    status: family.membershipSuspended ? 'suspended' : (!paidEver ? 'free' : (expired ? 'expired' : 'active')),
     purchasedPlan: paidEver ? family.plan : null,
     amount: key === 'free' ? 0 : (family.planAmount || plan.amountPaise / 100),
     startDate: family.planStartedAt || null,
     expiryDate: paidEver ? exp : null,
     daysLeft: !expired && exp ? Math.max(0, Math.ceil((exp - now) / DAY)) : null,
     memberCount: family.memberIds.length,
-    maxMembers: plan.maxMembers,
-    overLimit: family.memberIds.length > plan.maxMembers,
+    maxMembers: memberLimit(family, now),
+    overLimit: family.memberIds.length > memberLimit(family, now),
     isOwner,
     canPurchase: isOwner,
   };
