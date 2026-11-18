@@ -6,6 +6,7 @@ const rateLimit = require('express-rate-limit');
 const { CLIENT_ORIGIN } = require('./config/env');
 
 const app = express();
+app.get('/health', (req, res) => res.status(200).send('ok'));
 app.set('trust proxy', 2);
 // FAMSAFE-CORS-START
 app.use((req, res, next) => {

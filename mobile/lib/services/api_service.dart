@@ -16,8 +16,8 @@ class ApiService {
   Dio _build() {
     final d = Dio(BaseOptions(
       baseUrl: AppConfig.apiBaseUrl,
-      connectTimeout: const Duration(seconds: 70),
-      receiveTimeout: const Duration(seconds: 70),
+      connectTimeout: const Duration(seconds: 90),
+      receiveTimeout: const Duration(seconds: 90),
       validateStatus: (_) => true,
     ));
 
@@ -59,8 +59,8 @@ class ApiService {
     try {
       final res = await Dio(BaseOptions(
         baseUrl: AppConfig.apiBaseUrl,
-        connectTimeout: const Duration(seconds: 70),
-        receiveTimeout: const Duration(seconds: 70),
+        connectTimeout: const Duration(seconds: 90),
+        receiveTimeout: const Duration(seconds: 90),
         validateStatus: (_) => true,
       )).post('/api/auth/refresh', data: {'refreshToken': refresh});
       final code = res.statusCode ?? 0;
